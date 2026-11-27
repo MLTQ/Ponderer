@@ -35,7 +35,7 @@
       "effects": [
         {
           "id": "filesystem.write",
-          "description": "Saves optional avatar preview frames to the configured output folder.",
+          "description": "Writes generated voice WAV clips and avatar snapshots into the configured output directory.",
           "requires_approval": false
         }
       ]
@@ -70,12 +70,12 @@
       "effects": [
         {
           "id": "filesystem.write",
-          "description": "Writes the synthesized ReverbTTS WAV file into the configured output directory for playback.",
+          "description": "Writes generated voice WAV clips and avatar snapshots into the configured output directory.",
           "requires_approval": false
         },
         {
           "id": "network.read",
-          "description": "Calls the local ReverbTTS Unix socket to synthesize speech.",
+          "description": "Communicates with the local ReverbTTS Unix socket and serves the local avatar frame stream.",
           "requires_approval": false
         }
       ]
@@ -94,7 +94,7 @@
       "effects": [
         {
           "id": "network.read",
-          "description": "Queries local avatar stream and ReverbTTS health.",
+          "description": "Communicates with the local ReverbTTS Unix socket and serves the local avatar frame stream.",
           "requires_approval": false
         }
       ]

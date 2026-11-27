@@ -395,4 +395,28 @@ mod tests {
             Some("http://127.0.0.1:8791")
         );
     }
+
+    #[test]
+    fn bundled_avatar_orb_package_passes_strict_v1_catalog_discovery() {
+        let plugins_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+        let catalog =
+            ponderer_backend::runtime_process_plugin::RuntimeProcessPluginCatalog::discover_from_dir(
+                plugins_dir,
+            )
+            .expect("catalog discovery should succeed");
+        let bundle = catalog
+            .get("avatar-orb")
+            .expect("avatar-orb bundle must load cleanly without manifest/schema diagnostics");
+        let manifest = bundle.manifest();
+        assert_eq!(manifest.id, "avatar-orb");
+        assert_eq!(
+            manifest
+                .settings_tab
+                .as_ref()
+                .map(|tab| tab.title.as_str()),
+            Some("Avatar")
+        );
+        assert!(manifest.settings_schema.is_some());
+        assert_eq!(manifest.provided_tools.len(), 3);
+    }
 }
