@@ -493,6 +493,10 @@ def browser_wait(arguments: dict[str, Any]) -> dict[str, Any]:
     elif load_state:
         command = ["wait", "--load", load_state]
     elif function_js:
+        if not parse_bool(settings.get("allow_eval"), False):
+            raise ValueError(
+                "browser_wait(function_js=...) is disabled in Browser-Orb settings (enable allow_eval to run JS)"
+            )
         command = ["wait", "--fn", function_js]
     elif milliseconds > 0:
         command = ["wait", str(milliseconds)]
@@ -784,7 +788,8 @@ def is_local_or_private_host(host: str) -> bool:
     try:
         infos = socket.getaddrinfo(lowered, None, proto=socket.IPPROTO_TCP)
     except socket.gaierror:
-        return False
+        # Fail closed on DNS lookup failures when private/local hosts are blocked.
+        return True
 
     for info in infos:
         sockaddr = info[4]
@@ -813,14 +818,24 @@ def is_private_ip(ip: ipaddress._BaseAddress) -> bool:
 
 
 def resolve_output_path(raw_path: str, default_dir: str) -> Path:
+    base_dir = (REPO_ROOT / Path(default_dir)).resolve()
+    base_dir.mkdir(parents=True, exist_ok=True)
     if raw_path:
-        path = Path(raw_path).expanduser()
-        if not path.is_absolute():
-            path = REPO_ROOT / path
+        candidate = Path(raw_path).expanduser()
+        if not candidate.is_absolute():
+            candidate = (base_dir / candidate).resolve()
+        else:
+            candidate = candidate.resolve()
+        try:
+            candidate.relative_to(base_dir)
+        except ValueError as exc:
+            raise ValueError(
+                f"Screenshot path must stay inside screenshot directory '{base_dir}'"
+            ) from exc
+        path = candidate
     else:
-        directory = REPO_ROOT / Path(default_dir)
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        path = directory / f"browser_orb_{timestamp}.png"
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+        path = base_dir / f"browser_orb_{timestamp}.png"
 
     path.parent.mkdir(parents=True, exist_ok=True)
     return path

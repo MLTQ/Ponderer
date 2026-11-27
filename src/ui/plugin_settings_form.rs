@@ -13,94 +13,124 @@ impl PluginSettingsForm {
         plugin_id: &str,
         schema: &PluginSettingsSchemaManifest,
     ) {
-        let values = plugin_settings_object_mut(config, plugin_id);
+        // Read existing plugin settings without mutating config.plugin_settings on view-only renders,
+        // so opening a plugin tab does not falsely mark settings as having unsaved changes.
+        let existing_snapshot = config
+            .plugin_settings
+            .get(plugin_id)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let mut working = existing_snapshot.clone();
+        let mut modified = false;
 
         for field in &schema.fields {
-            ensure_default_value(values, field);
-
+            let effective = effective_field_value(&working, field);
             ui.group(|ui| {
                 ui.label(&field.title);
-                render_field(ui, values, field);
+                if render_field(ui, plugin_id, &mut working, field, &effective) {
+                    modified = true;
+                }
                 if let Some(help) = &field.help {
                     ui.label(egui::RichText::new(help).small().weak());
                 }
             });
             ui.add_space(8.0);
         }
+
+        if modified {
+            let values = plugin_settings_object_mut(config, plugin_id);
+            *values = working;
+        }
+    }
+}
+
+fn effective_field_value(
+    values: &Map<String, Value>,
+    field: &crate::api::PluginSettingsFieldManifest,
+) -> Value {
+    if let Some(val) = values.get(&field.key) {
+        return val.clone();
+    }
+    if let Some(default_value) = &field.default_value {
+        return default_value.clone();
+    }
+    match field.kind {
+        PluginSettingsFieldKind::Boolean => Value::Bool(false),
+        PluginSettingsFieldKind::Number => Value::Number(Number::from(0)),
+        _ => Value::String(String::new()),
     }
 }
 
 fn render_field(
     ui: &mut egui::Ui,
+    plugin_id: &str,
     values: &mut Map<String, Value>,
     field: &crate::api::PluginSettingsFieldManifest,
-) {
+    effective: &Value,
+) -> bool {
     match field.kind {
         PluginSettingsFieldKind::Boolean => {
-            let current = values
-                .get(&field.key)
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let current = effective.as_bool().unwrap_or(false);
             let mut next = current;
             if ui.checkbox(&mut next, "Enabled").changed() {
                 values.insert(field.key.clone(), Value::Bool(next));
+                return true;
             }
+            false
         }
         PluginSettingsFieldKind::Text | PluginSettingsFieldKind::Path => {
-            let mut text = values
-                .get(&field.key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            let mut text = effective.as_str().unwrap_or_default().to_string();
             if ui.text_edit_singleline(&mut text).changed() {
                 values.insert(field.key.clone(), Value::String(text));
+                return true;
             }
+            false
         }
         PluginSettingsFieldKind::Secret => {
-            let mut text = values
-                .get(&field.key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            let mut text = effective.as_str().unwrap_or_default().to_string();
             if ui
                 .add(egui::TextEdit::singleline(&mut text).password(true))
                 .changed()
             {
                 values.insert(field.key.clone(), Value::String(text));
+                return true;
             }
+            false
         }
         PluginSettingsFieldKind::Multiline => {
-            let mut text = values
-                .get(&field.key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            let mut text = effective.as_str().unwrap_or_default().to_string();
             if ui.text_edit_multiline(&mut text).changed() {
                 values.insert(field.key.clone(), Value::String(text));
+                return true;
             }
+            false
         }
         PluginSettingsFieldKind::Number => {
-            let current = values
-                .get(&field.key)
-                .map(number_to_string)
-                .unwrap_or_default();
-            let mut text = current;
+            let draft_id = ui.id().with(("plugin_num_draft", plugin_id, &field.key));
+            let formatted = number_to_string(effective);
+            let mut text = ui.data_mut(|data| {
+                data.get_temp::<String>(draft_id)
+                    .unwrap_or_else(|| formatted.clone())
+            });
+            let mut changed = false;
             if ui.text_edit_singleline(&mut text).changed() {
                 if let Some(parsed) = parse_number_value(&text) {
                     values.insert(field.key.clone(), parsed);
+                    changed = true;
                 } else if text.trim().is_empty() {
                     values.remove(&field.key);
+                    changed = true;
                 }
             }
+            ui.data_mut(|data| data.insert_temp(draft_id, text));
+            changed
         }
         PluginSettingsFieldKind::Select => {
-            let mut selected = values
-                .get(&field.key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            let current = effective.as_str().unwrap_or_default().to_string();
+            let mut selected = current.clone();
 
-            egui::ComboBox::from_id_salt(format!("plugin_field_{}", field.key))
+            egui::ComboBox::from_id_salt(format!("plugin_field_{}_{}", plugin_id, field.key))
                 .selected_text(
                     field
                         .options
@@ -119,7 +149,12 @@ fn render_field(
                     }
                 });
 
-            values.insert(field.key.clone(), Value::String(selected));
+            if selected != current {
+                values.insert(field.key.clone(), Value::String(selected));
+                true
+            } else {
+                false
+            }
         }
     }
 }
@@ -136,27 +171,6 @@ fn plugin_settings_object_mut<'a>(
         *entry = Value::Object(Map::new());
     }
     entry.as_object_mut().expect("plugin settings object")
-}
-
-fn ensure_default_value(
-    values: &mut Map<String, Value>,
-    field: &crate::api::PluginSettingsFieldManifest,
-) {
-    if values.contains_key(&field.key) {
-        return;
-    }
-
-    if let Some(default_value) = &field.default_value {
-        values.insert(field.key.clone(), default_value.clone());
-        return;
-    }
-
-    let fallback = match field.kind {
-        PluginSettingsFieldKind::Boolean => Value::Bool(false),
-        PluginSettingsFieldKind::Number => Value::Number(Number::from(0)),
-        _ => Value::String(String::new()),
-    };
-    values.insert(field.key.clone(), fallback);
 }
 
 fn number_to_string(value: &Value) -> String {

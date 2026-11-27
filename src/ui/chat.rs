@@ -72,6 +72,7 @@ struct ChatRenderPayload {
 #[derive(Default)]
 pub struct ChatMediaCache {
     image_textures: HashMap<String, egui::TextureHandle>,
+    failed_image_paths: HashSet<String>,
     audio_player: Option<ChatAudioPlayer>,
     auto_played_audio_paths: HashSet<String>,
     last_audio_error: Option<String>,
@@ -97,8 +98,15 @@ impl ChatMediaCache {
         if let Some(tex) = self.image_textures.get(path) {
             return Some(tex.clone());
         }
+        if self.failed_image_paths.contains(path) || !is_safe_media_path(path, &["png", "jpg", "jpeg", "gif", "webp", "bmp"]) {
+            self.failed_image_paths.insert(path.to_string());
+            return None;
+        }
 
-        let image = image::open(path).ok()?;
+        let Some(image) = image::open(path).ok() else {
+            self.failed_image_paths.insert(path.to_string());
+            return None;
+        };
         let rgba = image.to_rgba8();
         let size = [rgba.width() as usize, rgba.height() as usize];
         let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
@@ -107,6 +115,10 @@ impl ChatMediaCache {
             color_image,
             egui::TextureOptions::LINEAR,
         );
+        // Bound cached texture memory across long sessions.
+        if self.image_textures.len() >= 64 {
+            self.image_textures.clear();
+        }
         self.image_textures.insert(path.to_string(), tex.clone());
         Some(tex)
     }
@@ -126,6 +138,9 @@ impl ChatMediaCache {
     }
 
     fn play_audio(&mut self, path: &str) -> Result<(), String> {
+        if !is_safe_media_path(path, &["wav", "mp3", "ogg", "flac", "m4a", "opus"]) {
+            return Err("blocked unsupported or sensitive audio path".to_string());
+        }
         self.refresh_audio_state();
         let player = self.ensure_audio_player()?;
         let file =
@@ -162,8 +177,12 @@ impl ChatMediaCache {
         }
     }
 
-    fn consume_audio_error(&mut self) -> Option<String> {
-        self.last_audio_error.take()
+    fn last_audio_error(&self) -> Option<&str> {
+        self.last_audio_error.as_deref()
+    }
+
+    fn clear_audio_error(&mut self) {
+        self.last_audio_error = None;
     }
 
     fn refresh_audio_state(&mut self) {
@@ -488,7 +507,19 @@ pub fn render_private_chat(
                 for msg in messages {
                     let is_operator = msg.role == "operator";
                     let time_str = msg.created_at.format("%H:%M").to_string();
-                    let payload = parse_chat_payload(&msg.content);
+                    // Never parse private assistant metadata tags ([media], [tool_calls],
+                    // [thinking], etc.) out of operator messages.
+                    let payload = if is_operator {
+                        ChatRenderPayload {
+                            display_content: msg.content.clone(),
+                            thinking_details: Vec::new(),
+                            tool_details: Vec::new(),
+                            media_details: Vec::new(),
+                            turn_control: None,
+                        }
+                    } else {
+                        parse_chat_payload(&msg.content)
+                    };
                     let row_width = ui.available_width();
                     let bubble_cap = (row_width - 8.0).max(120.0);
                     let max_bubble_width = (row_width * 0.7).max(120.0).min(bubble_cap);
@@ -725,16 +756,44 @@ fn render_media_panel(
                 }
             }
 
-            if let Some(error) = media_cache.consume_audio_error() {
-                ui.label(
-                    RichText::new(error)
-                        .small()
-                        .color(super::theme::palette(ui).error),
-                );
+            if let Some(error) = media_cache.last_audio_error().map(str::to_string) {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(error)
+                            .small()
+                            .color(super::theme::palette(ui).error),
+                    );
+                    if ui.small_button("Dismiss").clicked() {
+                        media_cache.clear_audio_error();
+                    }
+                });
             }
         });
         ui.add_space(4.0);
     }
+}
+
+fn is_safe_media_path(raw: &str, allowed_exts: &[&str]) -> bool {
+    let path = Path::new(raw);
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if !allowed_exts
+        .iter()
+        .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+    {
+        return false;
+    }
+    let normalized = raw.replace('\\', "/").to_ascii_lowercase();
+    if normalized.starts_with("/etc/")
+        || normalized.starts_with("/proc/")
+        || normalized.starts_with("/sys/")
+        || normalized.contains("/.ssh/")
+        || normalized.contains("/.aws/")
+    {
+        return false;
+    }
+    true
 }
 
 fn normalize_media_kind(kind: &str) -> &'static str {

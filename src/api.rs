@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use flume::Sender;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::{sleep, Duration};
@@ -452,18 +452,23 @@ impl ApiClient {
         conversation_id: &str,
         limit: usize,
     ) -> Result<Vec<ChatMessage>> {
-        self.request(
-            reqwest::Method::GET,
-            &format!("/v1/conversations/{}/messages", conversation_id),
-        )
-        .query(&[("limit", limit)])
-        .send()
-        .await?
-        .error_for_status()
-        .with_context(|| format!("GET /v1/conversations/{}/messages failed", conversation_id))?
-        .json::<Vec<ChatMessage>>()
-        .await
-        .context("Failed to decode chat history")
+        let response = self
+            .request(
+                reqwest::Method::GET,
+                &format!(
+                    "/v1/conversations/{}/messages",
+                    encode_path_segment(conversation_id)
+                ),
+            )
+            .query(&[("limit", limit)])
+            .send()
+            .await?
+            .error_for_status()
+            .with_context(|| format!("GET /v1/conversations/{}/messages failed", conversation_id))?
+            .json::<Vec<ChatMessage>>()
+            .await
+            .context("Failed to decode chat history")?;
+        Ok(response)
     }
 
     pub async fn send_message(&self, conversation_id: &str, content: &str) -> Result<String> {
@@ -475,7 +480,10 @@ impl ApiClient {
         let response = self
             .request(
                 reqwest::Method::POST,
-                &format!("/v1/conversations/{}/messages", conversation_id),
+                &format!(
+                    "/v1/conversations/{}/messages",
+                    encode_path_segment(conversation_id)
+                ),
             )
             .json(&SendMessageRequest { content })
             .send()
@@ -493,7 +501,7 @@ impl ApiClient {
         let response = self
             .request(
                 reqwest::Method::GET,
-                &format!("/v1/turns/{}/prompt", turn_id),
+                &format!("/v1/turns/{}/prompt", encode_path_segment(turn_id)),
             )
             .send()
             .await?
@@ -557,7 +565,7 @@ impl ApiClient {
     ) -> Result<ScheduledJob> {
         self.request(
             reqwest::Method::PUT,
-            &format!("/v1/scheduled-jobs/{}", job_id),
+            &format!("/v1/scheduled-jobs/{}", encode_path_segment(job_id)),
         )
         .json(request)
         .send()
@@ -572,7 +580,7 @@ impl ApiClient {
     pub async fn delete_scheduled_job(&self, job_id: &str) -> Result<()> {
         self.request(
             reqwest::Method::DELETE,
-            &format!("/v1/scheduled-jobs/{}", job_id),
+            &format!("/v1/scheduled-jobs/{}", encode_path_segment(job_id)),
         )
         .send()
         .await?
@@ -623,7 +631,7 @@ impl ApiClient {
     pub async fn approve_tool(&self, tool_name: &str) -> Result<()> {
         self.request(
             reqwest::Method::POST,
-            &format!("/v1/agent/tools/{}/approve", tool_name),
+            &format!("/v1/agent/tools/{}/approve", encode_path_segment(tool_name)),
         )
         .send()
         .await?
@@ -676,26 +684,45 @@ impl ApiClient {
         let (stream, _) = connect_async(request)
             .await
             .context("Failed to connect websocket event stream")?;
-        let (_write, mut read) = stream.split();
+        let (mut write, mut read) = stream.split();
 
         while let Some(message) = read.next().await {
             match message.context("Websocket read error")? {
-                Message::Text(text) => {
-                    if let Some(event) = parse_event_envelope(&text)? {
+                Message::Text(text) => match parse_event_envelope(&text) {
+                    Ok(Some(event)) => {
                         let _ = tx.send(event);
                     }
-                }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!("Skipping malformed websocket event frame: {}", error);
+                    }
+                },
                 Message::Binary(bytes) => {
                     if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                        if let Some(event) = parse_event_envelope(&text)? {
-                            let _ = tx.send(event);
+                        match parse_event_envelope(&text) {
+                            Ok(Some(event)) => {
+                                let _ = tx.send(event);
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                tracing::warn!(
+                                    "Skipping malformed binary websocket event frame: {}",
+                                    error
+                                );
+                            }
                         }
+                    }
+                }
+                Message::Ping(payload) => {
+                    if let Err(error) = write.send(Message::Pong(payload)).await {
+                        tracing::warn!("Failed to reply to websocket ping: {}", error);
+                        return Ok(());
                     }
                 }
                 Message::Close(_) => {
                     return Ok(());
                 }
-                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                Message::Pong(_) | Message::Frame(_) => {}
             }
         }
 
@@ -710,6 +737,18 @@ impl ApiClient {
         }
         builder
     }
+}
+
+fn encode_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
 }
 
 fn parse_event_envelope(text: &str) -> Result<Option<FrontendEvent>> {

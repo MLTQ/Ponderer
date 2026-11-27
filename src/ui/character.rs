@@ -75,15 +75,67 @@ impl CharacterPanel {
                     ui.label("Relationship context:");
                     ui.add(egui::TextEdit::multiline(&mut self.config.relationship_description).desired_width(f32::INFINITY));
                     ui.label("Fixed boundaries (one per line):");
-                    let mut boundaries = self.config.identity_boundaries.join("\n");
-                    if ui.add(egui::TextEdit::multiline(&mut boundaries).desired_width(f32::INFINITY)).changed() {
-                        self.config.identity_boundaries = boundaries.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
+                    let boundaries_id = ui.id().with("identity_boundaries_draft");
+                    let mut boundaries = ui.data_mut(|data| {
+                        data.get_temp::<String>(boundaries_id)
+                            .unwrap_or_else(|| self.config.identity_boundaries.join("\n"))
+                    });
+                    // Resync draft if config changed externally (e.g. Revert drafts / load)
+                    let draft_normalized: Vec<String> = boundaries
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if draft_normalized != self.config.identity_boundaries {
+                        boundaries = self.config.identity_boundaries.join("\n");
                     }
+                    if ui
+                        .add(
+                            egui::TextEdit::multiline(&mut boundaries)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        self.config.identity_boundaries = boundaries
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                    ui.data_mut(|data| data.insert_temp(boundaries_id, boundaries));
+
                     ui.label("Guiding principles (one per line):");
-                    let mut principles = self.config.guiding_principles.join("\n");
-                    if ui.add(egui::TextEdit::multiline(&mut principles).desired_width(f32::INFINITY)).changed() {
-                        self.config.guiding_principles = principles.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
+                    let principles_id = ui.id().with("guiding_principles_draft");
+                    let mut principles = ui.data_mut(|data| {
+                        data.get_temp::<String>(principles_id)
+                            .unwrap_or_else(|| self.config.guiding_principles.join("\n"))
+                    });
+                    let principles_normalized: Vec<String> = principles
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if principles_normalized != self.config.guiding_principles {
+                        principles = self.config.guiding_principles.join("\n");
                     }
+                    if ui
+                        .add(
+                            egui::TextEdit::multiline(&mut principles)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        self.config.guiding_principles = principles
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                    ui.data_mut(|data| data.insert_temp(principles_id, principles));
                     ui.separator();
                     // Avatar and Import Section
                     ui.horizontal(|ui| {

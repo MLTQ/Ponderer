@@ -354,14 +354,38 @@ impl SettingsPanel {
 
         ui.horizontal(|ui| {
             ui.label("Authorized chat ID:");
-            let mut id_str = self
-                .config
-                .telegram_chat_id
-                .map(|id| id.to_string())
-                .unwrap_or_default();
+            let draft_id = ui.id().with("telegram_chat_id_draft");
+            let mut id_str = ui.data_mut(|data| {
+                data.get_temp::<String>(draft_id).unwrap_or_else(|| {
+                    self.config
+                        .telegram_chat_id
+                        .map(|id| id.to_string())
+                        .unwrap_or_default()
+                })
+            });
             if ui.text_edit_singleline(&mut id_str).changed() {
-                self.config.telegram_chat_id = id_str.trim().parse::<i64>().ok();
+                let trimmed = id_str.trim();
+                if trimmed.is_empty() {
+                    self.config.telegram_chat_id = None;
+                } else if let Ok(parsed) = trimmed.parse::<i64>() {
+                    if parsed > 0 {
+                        self.config.telegram_chat_id = Some(parsed);
+                    }
+                }
             }
+            if !id_str.trim().is_empty()
+                && id_str
+                    .trim()
+                    .parse::<i64>()
+                    .map(|v| v <= 0)
+                    .unwrap_or(true)
+            {
+                ui.colored_label(
+                    super::theme::palette(ui).warning,
+                    "Must be a positive integer",
+                );
+            }
+            ui.data_mut(|data| data.insert_temp(draft_id, id_str));
         });
         ui.label(
             egui::RichText::new(

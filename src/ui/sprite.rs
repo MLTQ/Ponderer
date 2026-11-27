@@ -20,9 +20,10 @@ pub fn render_agent_sprite(
 
             ui.add(egui::Image::new(texture).fit_to_exact_size(size));
 
-            // Request repaint for animations
+            // Request bounded repaint for animations rather than spinning at 100% refresh rate
             if avatar.is_animated() {
-                ui.ctx().request_repaint();
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
             }
 
             return;

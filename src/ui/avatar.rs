@@ -79,9 +79,9 @@ impl Avatar {
                 frame_result.map_err(|e| format!("Failed to decode GIF frame {}: {}", index, e))?;
 
             let delay = frame.delay();
-            let duration = Duration::from_millis(
-                (delay.numer_denom_ms().0 as u64 * 1000) / delay.numer_denom_ms().1 as u64,
-            );
+            let (numer_ms, denom) = delay.numer_denom_ms();
+            let ms = (numer_ms as u64 / (denom as u64).max(1)).max(20);
+            let duration = Duration::from_millis(ms);
 
             let buffer = frame.buffer();
             let size = [buffer.width() as usize, buffer.height() as usize];

@@ -814,7 +814,14 @@ impl eframe::App for AgentApp {
                 }
                 _ => {}
             }
-            self.events.push(event);
+            if !matches!(event, FrontendEvent::StateChanged(_)) {
+                const MAX_UI_EVENTS: usize = 1000;
+                if self.events.len() >= MAX_UI_EVENTS {
+                    let drop_count = self.events.len() + 1 - MAX_UI_EVENTS;
+                    self.events.drain(..drop_count);
+                }
+                self.events.push(event);
+            }
         }
 
         let (approve_tool, dismiss_tool) = self.render_workbench(ctx);
@@ -859,7 +866,6 @@ impl eframe::App for AgentApp {
                     Ok(enabled) => {
                         self.loose_mode = enabled;
                         self.settings_panel.sync_loose_action(enabled);
-                        self.settings_panel.config.enable_ambient_loop = true;
                         self.current_state = AgentVisualState::Idle;
                     }
                     Err(error) => {
