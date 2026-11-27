@@ -3,6 +3,7 @@ use flume::Receiver;
 
 use super::avatar::AvatarSet;
 use super::character::CharacterPanel;
+use super::live_avatar::LiveAvatarView;
 use super::settings::{ScheduledJobAction, SettingsPanel};
 use super::token_monitor::TokenMonitorState;
 use crate::api::{
@@ -67,6 +68,8 @@ pub struct AgentApp {
     raw_feed: super::raw_feed::RawFeed,
     /// Rolling live token-novelty monitor rendered in the Mind panel.
     token_monitor: TokenMonitorState,
+    /// Non-blocking live viewport for the optional avatar-orb diffusion plugin.
+    live_avatar: LiveAvatarView,
     /// Timestamp when the current visual state was entered (from AgentRuntimeStatus).
     visual_state_since: Option<chrono::DateTime<chrono::Utc>>,
     /// Short description of what the agent is currently doing (from AgentRuntimeStatus).
@@ -185,8 +188,27 @@ impl AgentApp {
         event_rx: Receiver<FrontendEvent>,
         plugin_manifests: Vec<crate::api::PluginManifest>,
     ) -> Self {
+        Self::from_startup_with_mode(
+            api_client,
+            startup_config,
+            runtime,
+            event_rx,
+            plugin_manifests,
+            false,
+        )
+    }
+
+    fn from_startup_with_mode(
+        api_client: ApiClient,
+        startup_config: AgentConfig,
+        runtime: tokio::runtime::Runtime,
+        event_rx: Receiver<FrontendEvent>,
+        plugin_manifests: Vec<crate::api::PluginManifest>,
+        ui_snapshot: bool,
+    ) -> Self {
         let mut settings_panel = SettingsPanel::new(startup_config.clone());
         settings_panel.set_plugin_manifests(plugin_manifests);
+        let live_avatar = LiveAvatarView::new(&runtime, !ui_snapshot);
 
         Self {
             events: Vec::new(),
@@ -215,6 +237,7 @@ impl AgentApp {
             last_journal: None,
             raw_feed: super::raw_feed::RawFeed::default(),
             token_monitor: TokenMonitorState::new(),
+            live_avatar,
             visual_state_since: None,
             current_activity: None,
             loose_mode: false,
@@ -223,7 +246,7 @@ impl AgentApp {
             confirm_delete_conversation_id: None,
             rename_conversation: None,
             event_detail_popup: None,
-            ui_snapshot: false,
+            ui_snapshot,
         }
     }
 
@@ -236,8 +259,7 @@ impl AgentApp {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (_, event_rx) = flume::unbounded();
         let client = ApiClient::new_local("http://127.0.0.1:1".into(), None);
-        let mut app = Self::from_startup(client, config, runtime, event_rx, Vec::new());
-        app.ui_snapshot = true;
+        let mut app = Self::from_startup_with_mode(client, config, runtime, event_rx, Vec::new(), true);
         app.workspace = match workspace {
             "mind" => Workspace::Mind,
             "identity" => Workspace::Identity,

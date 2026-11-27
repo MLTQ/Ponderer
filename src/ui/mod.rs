@@ -2,6 +2,7 @@ pub mod app;
 pub mod avatar;
 pub mod character;
 pub mod chat;
+pub mod live_avatar;
 pub mod plugin_settings_form;
 pub mod raw_feed;
 pub mod settings;

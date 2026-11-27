@@ -49,5 +49,12 @@ plugins/image-orb/**/__pycache__/
 plugins/image-orb/**/*.pyc
 plugins/image-orb/.DS_Store
 plugins/image-orb/**/.DS_Store
+!plugins/avatar-orb/
+!plugins/avatar-orb/**
+plugins/avatar-orb/.venv/
+plugins/avatar-orb/**/__pycache__/
+plugins/avatar-orb/**/*.pyc
+plugins/avatar-orb/.DS_Store
+plugins/avatar-orb/**/.DS_Store
 
 .DS_Store

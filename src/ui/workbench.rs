@@ -173,6 +173,12 @@ impl AgentApp {
         egui::SidePanel::right("instrument_rail").resizable(true).default_width(320.0)
             .width_range(250.0..=520.0).show(ctx, |ui| {
                 egui::ScrollArea::vertical().id_salt("instrument_rail_scroll").show(ui, |ui| {
+                    if self
+                        .live_avatar
+                        .sync_and_render(ui, &self.settings_panel.config)
+                    {
+                        ui.separator();
+                    }
                     label(ui, "Novelty");
                     token_monitor::render(ui, &mut self.token_monitor);
                     ui.small(format!("{} samples · {} paths · latest {:.3}", self.token_monitor.trace_len(), self.token_monitor.path_count(), self.token_monitor.last_novelty()));

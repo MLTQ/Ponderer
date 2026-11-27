@@ -1,0 +1,103 @@
+{
+  "tools": [
+    {
+      "name": "avatar_set_form",
+      "description": "Transform your living visual avatar into any form you want — a Digimon creature, an anime scientist, a glimmering crystal ball, a floating pair of lips, a grooving dancer, or anything else that fits the conversation or your mood. Morphs smoothly in real time.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "Visual description of the form you want to take (e.g. 'cute glowing digital monster buddy with big curious eyes', 'anime girl physicist beside glowing chalkboard equations', 'mystical crystal ball swirling with starry nebula', 'neon floating lips', 'stylized dancer grooving to music')."
+          },
+          "mood": {
+            "type": "string",
+            "description": "Emotional tone or lighting mood (e.g. 'curious', 'ponderous', 'playful', 'excited', 'calm').",
+            "default": "curious"
+          },
+          "motion": {
+            "type": "string",
+            "enum": ["breathe", "shimmer", "float", "groove", "talk"],
+            "description": "Motion character for the living loop: breathe (creatures/characters), shimmer (crystal balls/orbs), float (ethereal/lips), groove (dancing/music), talk (active vocal expression).",
+            "default": "breathe"
+          },
+          "style": {
+            "type": "string",
+            "description": "Optional art style cue (e.g. 'vibrant anime illustration', 'cute 3d creature sprite', 'luminous digital painting', 'pixel art').",
+            "default": "vibrant stylized digital art, centered subject, clean dark background"
+          }
+        },
+        "required": ["description"],
+        "additionalProperties": false
+      },
+      "requires_approval": false,
+      "category": "general",
+      "effects": [
+        {
+          "id": "filesystem.write",
+          "description": "Saves optional avatar preview frames to the configured output folder.",
+          "requires_approval": false
+        }
+      ]
+    },
+    {
+      "name": "avatar_speak",
+      "description": "Speak aloud using your local ReverbTTS voice while animating your living avatar in sync with the audio waveform. Keep spoken text natural and concise (under 400 characters per utterance).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Spoken line to synthesize via ReverbTTS (1-400 characters)."
+          },
+          "speed": {
+            "type": "number",
+            "minimum": 0.7,
+            "maximum": 1.5,
+            "default": 1.0,
+            "description": "Speech rate multiplier (0.7 to 1.5, default 1.0)."
+          },
+          "expression": {
+            "type": "string",
+            "description": "Optional momentary visual expression while speaking (e.g. 'smiling warmly', 'eyes wide with excitement', 'glowing brightly')."
+          }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "requires_approval": false,
+      "category": "general",
+      "effects": [
+        {
+          "id": "filesystem.write",
+          "description": "Writes the synthesized ReverbTTS WAV file into the configured output directory for playback.",
+          "requires_approval": false
+        },
+        {
+          "id": "network.read",
+          "description": "Calls the local ReverbTTS Unix socket to synthesize speech.",
+          "requires_approval": false
+        }
+      ]
+    },
+    {
+      "name": "avatar_status",
+      "description": "Check the current avatar form, diffusion engine GPU/VRAM status, FPS, live stream URL, and local ReverbTTS voice service health.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "requires_approval": false,
+      "category": "general",
+      "effects": [
+        {
+          "id": "network.read",
+          "description": "Queries local avatar stream and ReverbTTS health.",
+          "requires_approval": false
+        }
+      ]
+    }
+  ]
+}

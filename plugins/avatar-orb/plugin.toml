@@ -1,0 +1,28 @@
+manifest_version = 1
+protocol_version = 1
+id = "avatar-orb"
+name = "Avatar-Orb"
+version = "0.1.0"
+description = "Self-authored real-time diffusion avatar and ReverbTTS voice engine for Ponderer."
+plugin_type = "runtime_process"
+command = ["./scripts/run_plugin.sh"]
+requested_capabilities = ["filesystem.write", "network.read"]
+tool_contract_file = "tools.json"
+settings_schema_file = "settings.schema.json"
+settings_tab_title = "Avatar"
+settings_tab_order = 210
+
+[contributions]
+event_hooks = []
+prompt_slots = ["engaged.instructions", "ambient.instructions"]
+poll_events = false
+
+[[declared_effects]]
+id = "filesystem.write"
+description = "Writes generated voice WAV clips and avatar snapshots into the configured output directory."
+requires_approval = false
+
+[[declared_effects]]
+id = "network.read"
+description = "Communicates with the local ReverbTTS Unix socket and serves the local avatar frame stream."
+requires_approval = false

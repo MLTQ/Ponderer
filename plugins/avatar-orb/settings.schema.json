@@ -1,0 +1,97 @@
+{
+  "fields": [
+    {
+      "key": "enabled",
+      "title": "Enabled",
+      "kind": "boolean",
+      "help": "Start the living diffusion avatar & ReverbTTS voice plugin when Ponderer runs.",
+      "default_value": false
+    },
+    {
+      "key": "gpu_match",
+      "title": "GPU Selection",
+      "kind": "text",
+      "help": "Substring of target CUDA GPU name (e.g. '2070') or 'auto' to pick the GPU with the most free VRAM.",
+      "default_value": "2070"
+    },
+    {
+      "key": "model_ref",
+      "title": "Diffusion Model",
+      "kind": "text",
+      "help": "Fast 1-4 step Diffusers model ID or local path (default stabilityai/sd-turbo fits in ~2 GB VRAM in FP16).",
+      "default_value": "stabilityai/sd-turbo"
+    },
+    {
+      "key": "model_cache_dir",
+      "title": "Model Cache Directory",
+      "kind": "path",
+      "help": "Directory for cached diffusion weights (stored on Vault by default to save root disk space).",
+      "default_value": "/run/media/m/Vault/ponderer-avatar/models"
+    },
+    {
+      "key": "output_dir",
+      "title": "Output Directory",
+      "kind": "path",
+      "help": "Directory for generated ReverbTTS audio clips and avatar snapshots.",
+      "default_value": "/run/media/m/Vault/ponderer-avatar/output"
+    },
+    {
+      "key": "mode",
+      "title": "Generation Mode",
+      "kind": "select",
+      "help": "burst_loop generates morphs + living loops on demand (0% GPU while idling); always_live streams diffusion frames continuously.",
+      "default_value": "burst_loop",
+      "options": [
+        { "value": "burst_loop", "label": "Burst + Loop (low GPU idle)" },
+        { "value": "always_live", "label": "Always Live (continuous diffusion)" }
+      ]
+    },
+    {
+      "key": "resolution",
+      "title": "Frame Resolution",
+      "kind": "select",
+      "help": "Square avatar stream resolution (anchors are always generated at native 512px for sharp characters/faces).",
+      "default_value": "384",
+      "options": [
+        { "value": "320", "label": "320 x 320 (fastest live)" },
+        { "value": "384", "label": "384 x 384 (balanced, recommended)" },
+        { "value": "512", "label": "512 x 512 (maximum detail)" }
+      ]
+    },
+    {
+      "key": "stream_bind",
+      "title": "Stream Bind Address",
+      "kind": "text",
+      "help": "HTTP frame stream bind address (127.0.0.1:8791 for local, or 0.0.0.0:8791 to stream to a MacBook over LAN/Tailscale).",
+      "default_value": "127.0.0.1:8791"
+    },
+    {
+      "key": "reverb_socket",
+      "title": "ReverbTTS Unix Socket",
+      "kind": "path",
+      "help": "Path to the running local ReverbTTS Unix domain socket.",
+      "default_value": "/run/user/1000/reverb-tts/tts.sock"
+    },
+    {
+      "key": "initial_form",
+      "title": "Initial Avatar Form",
+      "kind": "text",
+      "help": "Starting form when Avatar-Orb warms up before the buddy chooses its own.",
+      "default_value": "cute glowing digital monster buddy with big curious eyes"
+    },
+    {
+      "key": "min_free_vram_mib",
+      "title": "Minimum Free VRAM Guard (MiB)",
+      "kind": "number",
+      "help": "Refuse to load diffusion weights if the target GPU has less free VRAM than this safety floor.",
+      "default_value": 2400
+    },
+    {
+      "key": "auto_play_generated_media",
+      "title": "Auto-Play Voice Audio",
+      "kind": "boolean",
+      "help": "Automatically play synthesized ReverbTTS voice clips in Ponderer chat.",
+      "default_value": true
+    }
+  ]
+}

@@ -9,6 +9,7 @@ Module declaration file for the `ui` crate. Re-exports all UI submodules that co
 - **`app`**: Main application struct implementing `eframe::App`
 - **`avatar`**: Avatar loading and animated GIF playback
 - **`chat`**: Event log and private chat rendering
+- **`live_avatar`**: Non-blocking live viewport for the optional `avatar-orb` diffusion stream
 - **`sprite`**: Compact agent avatar or technical `P_` fallback
 - **`settings`**: Embedded settings workspace plus schema-driven plugin tabs
 - **`plugin_settings_form`**: Generic schema-driven renderer for plugin-defined settings fields

@@ -151,6 +151,12 @@ Install the enabled package with
 [Vizier guide](plugins/vizier-orb/README.md) for executable discovery and remote
 setup. The model receives orientation guidance whenever the plugin is enabled.
 
+Avatar-Orb (`plugins/avatar-orb`) provides a self-authored real-time `SD-Turbo`
+diffusion avatar paired with local ReverbTTS voice synthesis (`avatar_set_form`,
+`avatar_speak`, `avatar_status`) and a live viewport in the desktop instrument
+rail. See [Avatar-Orb](plugins/avatar-orb/README.md) for GPU/VRAM and streaming
+setup.
+
 1. Put a trusted package directly under the active `plugins/` directory.
 2. Install its runtime dependencies using the package's installer.
 3. Open its generated settings tab, review settings/authority, enable it, and
