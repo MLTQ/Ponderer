@@ -7,37 +7,24 @@ It isn't supposed to be a tool. Its supposed to be your little buddy.
 
 ## Native workbench
 
-The Rust/egui desktop has Conversation, Mind / journal, Identity, Affect lab,
-and Settings workspaces. The surprisal/novelty instrument stays alongside them;
-approvals stay in the main chrome, and the event tape can be resized or collapsed.
+The Rust/egui desktop has Conversation, Mind / journal, Identity, and Settings
+workspaces. The surprisal/novelty instrument stays alongside them; approvals
+stay in the main chrome, and the event tape can be resized or collapsed.
 
 Choose **Settings → Appearance → Base color** to derive the panels, controls,
 chat, and sphere colors. Changes preview immediately; **Save & apply** persists
 them and **Revert drafts** restores the saved configuration. Moss, Slate, Violet,
 Copper, Neutral, and dark/light modes are available. Warnings and errors retain
-their amber/red safety meanings. Model loading remains in **Settings → Models**.
+their amber/red safety meanings. Model connection settings (API URL, model, and
+optional API key for any OpenAI-compatible server such as squidling, Ollama,
+LM Studio, vLLM, or a hosted API) live in **Settings → Models**.
 
-The desktop still owns the runtime: closing it stops the agent and managed local
-inference. This UI adds no JS/TS, web runtime, service, or daemon.
-
-For local GGUF inference, choose the llama-server executable in **Settings →
-Models**, **Scan GPUs**, then select the GPU by name. All model layers run on
-that device by default; partial GPU/CPU offload is an advanced, explicit choice.
-Insufficient VRAM fails visibly without silently shrinking context or falling
-back to CPU. The 200k/Q4_1 preset preserves your GPU selection.
+The desktop owns the backend runtime: closing it stops the agent. This UI adds
+no JS/TS, web runtime, service, or daemon.
 
 After pulling an update, close Ponderer and launch with `cargo run --release`
 to rebuild the release executable and its embedded backend. Running an existing
 `target/release/ponderer` directly does not rebuild it.
-
-On an Apple Silicon Mac, use a recent **Metal** build of llama-server. Follow
-[the Metal build instructions](scripts/build_local_metal.md); Ponderer detects
-that local build or a Homebrew installation automatically. Scan GPUs, select the
-Apple **MTL0** device, then **Load local model**. Chat switches to it automatically
-after loading succeeds.
-Apple GPUs use shared system memory. Start with the default 16k context; the 200k
-preset requires considerably more memory. Managed GPU scans, inference and
-shutdown work on both macOS and Linux. MLX loading is deferred.
 
 For isolated native visual QA (synthetic data; no backend/model/config writes):
 
@@ -46,30 +33,6 @@ cargo run --offline --features ui-snapshot --example ui_snapshot -- /tmp/pondere
 ```
 
 The snapshot destination must not already exist. See [workbench](src/ui/workbench.md).
-
-## Affect Lab
-
-[Affect Lab](docs/AFFECT_LAB.md) adds experimental local GGUF activation steering.
-Build model-specific directions from matched examples, compare neutral and steered
-completions, and apply manual state controls for one UI session. Managed inference
-and extraction stop when the owning UI closes.
-Local Qwen3.5-family inference uses a tool-capable chat template even when a GGUF
-conversion ships a simplified one; all requested affects are forwarded as one
-native vector list. Bare thinking labels and unparsed tool calls fail visibly.
-
-For interactive local chat, choose **Settings → Behavior → Conversation mode →
-Direct**, then **Save & apply**. Direct still supports tools, but avoids autonomous
-task continuations and the larger task-context prompt; ambient cognition is a
-separate setting. Load the local model in Models, adjust built sliders
-in Affect lab, wait for the mix acknowledgment, then continue in Conversation.
-The next request uses the new mix; engine reloads reset caches, not the conversation.
-Session handoffs finish with one final reply, and repeated unchanged tool work is
-stopped even when iteration budgets are disabled. Background orientation honors
-ambient-disable/chat priority and no longer repeatedly queues timed-out local work.
-
-The opt-in [steered conversation regression](scripts/validate_steered_conversation.md)
-tests the actual backend routes, conversation recall, signed/mixed controls,
-fixed-seed task checks, handoff/resume, ambient coexistence and UI-owned shutdown.
 
 ## Plugin System
 

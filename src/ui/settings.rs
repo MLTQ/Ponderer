@@ -104,20 +104,6 @@ impl SettingsPanel {
         self.config = config;
     }
 
-    pub fn sync_provider_from_config(&mut self, config: &AgentConfig) {
-        // Session provider changes must not erase unrelated unsaved settings.
-        self.config.llm_api_url = config.llm_api_url.clone();
-        self.config.llm_api_key = config.llm_api_key.clone();
-        self.config.llm_model = config.llm_model.clone();
-        self.config.reflection_model = config.reflection_model.clone();
-        self.config.respond_to.decision_model = config.respond_to.decision_model.clone();
-        self.saved_config.llm_api_url = config.llm_api_url.clone();
-        self.saved_config.llm_api_key = config.llm_api_key.clone();
-        self.saved_config.llm_model = config.llm_model.clone();
-        self.saved_config.reflection_model = config.reflection_model.clone();
-        self.saved_config.respond_to.decision_model = config.respond_to.decision_model.clone();
-    }
-
     pub fn sync_loose_action(&mut self, enabled: bool) {
         self.config.loose_mode = enabled;
         self.saved_config.loose_mode = enabled;
@@ -186,12 +172,7 @@ impl SettingsPanel {
         }
     }
 
-    pub fn render_contents(
-        &mut self,
-        ui: &mut egui::Ui,
-        save_allowed: bool,
-        mut model_controls: impl FnMut(&mut egui::Ui, &mut AgentConfig),
-    ) -> Option<AgentConfig> {
+    pub fn render_contents(&mut self, ui: &mut egui::Ui) -> Option<AgentConfig> {
         self.ensure_valid_selected_tab();
         ui.heading("Settings");
         self.render_tab_bar(ui);
@@ -204,7 +185,7 @@ impl SettingsPanel {
             .show(ui, |ui| {
                 let selected_tab = self.selected_tab.clone();
                 match selected_tab.as_str() {
-                    CORE_TAB_GENERAL => self.render_general_tab(ui, &mut model_controls),
+                    CORE_TAB_GENERAL => self.render_general_tab(ui),
                     CORE_TAB_APPEARANCE => self.render_appearance_tab(ui),
                     CORE_TAB_CONNECTIONS => self.render_connections_tab(ui),
                     CORE_TAB_BEHAVIOR => self.render_behavior_tab(ui),
@@ -239,18 +220,11 @@ impl SettingsPanel {
         }
         let mut result = None;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(save_allowed, egui::Button::new("Save & apply"))
-                .clicked()
-                && self.queue_dirty_scheduled_job_updates()
-            {
+            if ui.button("Save & apply").clicked() && self.queue_dirty_scheduled_job_updates() {
                 self.save_error = None;
                 result = Some(self.config.clone());
             }
-            if ui
-                .add_enabled(save_allowed, egui::Button::new("Revert drafts"))
-                .clicked()
-            {
+            if ui.button("Revert drafts").clicked() {
                 self.revert_drafts();
             }
             ui.small(if self.has_unsaved_changes() {
@@ -325,12 +299,29 @@ impl SettingsPanel {
         });
     }
 
-    fn render_general_tab(
-        &mut self,
-        ui: &mut egui::Ui,
-        model_controls: &mut impl FnMut(&mut egui::Ui, &mut AgentConfig),
-    ) {
-        model_controls(ui, &mut self.config);
+    fn render_general_tab(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Model connection");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("API URL");
+            ui.text_edit_singleline(&mut self.config.llm_api_url);
+        });
+        ui.small("OpenAI-compatible endpoint (e.g. http://localhost:11434 for Ollama, squidling, vLLM, or a hosted API).");
+        ui.horizontal(|ui| {
+            ui.label("Model");
+            ui.text_edit_singleline(&mut self.config.llm_model);
+        });
+        ui.horizontal(|ui| {
+            ui.label("API key (optional)");
+            let mut key = self.config.llm_api_key.clone().unwrap_or_default();
+            if ui
+                .add(egui::TextEdit::singleline(&mut key).password(true))
+                .changed()
+            {
+                self.config.llm_api_key = (!key.is_empty()).then_some(key);
+            }
+        });
+        ui.small("Save & apply saves this API connection.");
         ui.add_space(16.0);
         ui.small("Core boundaries, relationship and character are configured in Identity.");
     }
@@ -1182,15 +1173,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn conversation_mode_is_a_saved_draft_not_a_provider_side_effect() {
+    fn conversation_mode_is_a_saved_draft() {
         let mut panel = SettingsPanel::new(AgentConfig::default());
         panel.config.private_chat_mode = "direct".into();
         assert!(panel.has_unsaved_changes());
-        panel.sync_provider_from_config(&AgentConfig {
-            llm_model: "local-fixture".into(),
-            ..Default::default()
-        });
-        assert_eq!(panel.config.private_chat_mode, "direct");
         panel.revert_drafts();
         assert_eq!(panel.config.private_chat_mode, "agentic");
         panel.config.private_chat_mode = "direct".into();
@@ -1215,37 +1201,6 @@ mod tests {
         assert!(panel.config.enable_ambient_loop);
         assert!(!panel.has_unsaved_changes());
         panel.sync_loose_action(false);
-        assert!(!panel.has_unsaved_changes());
-    }
-    #[test]
-    fn provider_switch_preserves_unsaved_non_provider_fields() {
-        let mut panel = SettingsPanel::new(AgentConfig::default());
-        panel.config.username = "Unsaved identity".into();
-        panel.config.relationship_description = "Unsaved relationship".into();
-        panel.config.appearance.base_color = [140, 110, 220];
-        let selected = AgentConfig {
-            llm_model: "ponderer-local-gguf".into(),
-            llm_api_url: "http://127.0.0.1:1234/v1".into(),
-            reflection_model: Some("reflection-fixture".into()),
-            ..Default::default()
-        };
-        panel.sync_provider_from_config(&selected);
-        assert_eq!(panel.config.username, "Unsaved identity");
-        assert_eq!(
-            panel.config.relationship_description,
-            "Unsaved relationship"
-        );
-        assert_eq!(panel.config.llm_model, selected.llm_model);
-        assert_eq!(panel.config.llm_api_url, selected.llm_api_url);
-        assert_eq!(panel.config.reflection_model, selected.reflection_model);
-        assert_eq!(panel.config.appearance.base_color, [140, 110, 220]);
-        assert!(panel.has_unsaved_changes());
-        panel.revert_drafts();
-        assert_eq!(panel.config.llm_model, selected.llm_model);
-        assert_eq!(
-            panel.config.appearance,
-            crate::config::AppearanceConfig::default()
-        );
         assert!(!panel.has_unsaved_changes());
     }
 

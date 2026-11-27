@@ -23,7 +23,6 @@ impl AgentApp {
         }
         self.workspace = workspace;
         self.settings_panel.show = workspace == Workspace::Settings;
-        self.affect_lab.show = workspace == Workspace::AffectLab;
         self.character_panel.show = workspace == Workspace::Identity;
         if workspace == Workspace::Settings
             && !self.ui_snapshot
@@ -214,35 +213,13 @@ impl AgentApp {
                     config_to_save = self.character_panel.render_contents(ui);
                     self.settings_panel.config = self.character_panel.config.clone();
                 }
-                Workspace::AffectLab => {
-                    self.affect_lab
-                        .render_contents(ui, &self.api_client, &self.runtime)
-                }
                 Workspace::Settings => {
-                    config_to_save = self.settings_panel.render_contents(
-                        ui,
-                        !self.affect_lab.provider_change_pending(),
-                        |ui, config| {
-                            self.affect_lab.render_connection(
-                                ui,
-                                config,
-                                &self.api_client,
-                                &self.runtime,
-                            );
-                        },
-                    );
+                    config_to_save = self.settings_panel.render_contents(ui);
                 }
             }
         });
         if let Some(config) = config_to_save {
             self.persist_config(config);
-        }
-        if self.affect_lab.open_settings {
-            self.affect_lab.open_settings = false;
-            self.select_workspace(Workspace::Settings);
-            self.settings_panel.open_tab("core.general");
-        } else if self.affect_lab.show && self.workspace == Workspace::Settings {
-            self.select_workspace(Workspace::AffectLab);
         }
         (approve, dismiss)
     }
@@ -535,7 +512,7 @@ mod tests {
     #[test]
     fn all_workspaces_keep_scope_and_approvals_visible_at_supported_sizes() {
         for size in [egui::vec2(840.0, 640.0), egui::vec2(1240.0, 900.0)] {
-            for workspace in ["conversation", "mind", "identity", "lab", "appearance"] {
+            for workspace in ["conversation", "mind", "identity", "models", "appearance"] {
                 let mut app = AgentApp::isolated_snapshot(AgentConfig::default(), workspace);
                 let ctx = egui::Context::default();
                 frame(&mut app, &ctx, size, Vec::new());
@@ -631,17 +608,9 @@ mod tests {
             app.settings_panel.config.appearance,
             AgentConfig::default().appearance
         );
-        click(&mut app, &ctx, size, "Affect lab");
-        assert_eq!(app.workspace, Workspace::AffectLab);
-        assert!(app.affect_lab.show);
-        assert!(!app.settings_panel.show);
-        click(&mut app, &ctx, size, "Open model settings");
-        assert_eq!(app.workspace, Workspace::Settings);
-        app.affect_lab.show = true; // Existing Models button's navigation request.
-        frame(&mut app, &ctx, size, Vec::new());
-        assert_eq!(app.workspace, Workspace::AffectLab);
         click(&mut app, &ctx, size, "Conversation");
-        assert!(!app.affect_lab.show);
+        assert_eq!(app.workspace, Workspace::Conversation);
+        assert!(!app.settings_panel.show);
     }
 
     #[test]

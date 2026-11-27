@@ -15,7 +15,6 @@ Module declaration file for the `ui` crate. Re-exports all UI submodules that co
 - **`character`**: Character card import and editing panel
 - **`token_monitor`**: Live wireframe sphere renderer for token novelty traces
 - **`theme`**: Base-color-derived native dark/light palette with contrast correction
-- **`affect_lab`**: Embedded experiment panes and shared asynchronous model controller
 - `app` privately includes `workbench.rs` for navigation, instrument rail, approvals and event tape.
 
 ## Contracts

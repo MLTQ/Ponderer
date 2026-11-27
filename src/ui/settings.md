@@ -39,13 +39,10 @@ Implements the embedded Settings workspace for the native desktop UI. It keeps c
 - **Does**: Collects all staged schedule creates, edits, and deletions, validates them, and enqueues the corresponding `Create` / `Update` / `Delete` actions so the global `Save & Apply` button is the single commit point for the schedules tab.
 - **Interacts with**: `render`, scheduled-job editor/draft state, and `app.rs` schedule action dispatcher.
 
-### `SettingsPanel::render_contents(ui, save_allowed, model_controls) -> Option<AgentConfig>`
+### `SettingsPanel::render_contents(ui) -> Option<AgentConfig>`
 - **Does**: Draws the embedded workspace and returns `Some(config)` on `Save & apply`. Validated schedule changes queue at the same save point. Revert restores the saved configuration and clears schedule drafts. Failed config saves discard queued schedule mutations without losing editors.
 - **Interacts with**: `ui/app.rs` for persistence through the backend API.
-- **Model controls**: Models delegates model connection editing to the shared
-  Affect Lab controller. An API/local-GGUF dropdown switches editors; loading and
-  provider selection are explicit session actions. API keys are masked. The
-  app merges only provider fields after a switch, preserving other settings drafts.
+- **Model controls**: Models renders OpenAI-compatible API URL, model name, and masked API key controls directly inside `render_general_tab`.
 
 ### Core tab renderers
 - **Does**: Render Models, Appearance, Connections, Autonomy & contact, Data & memory, Turn budgets, System prompt, and Schedules. Identity/principles/boundaries live in Identity. Loose arming requires the main Permissions confirmation; this tab cannot bypass it.

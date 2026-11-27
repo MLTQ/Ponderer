@@ -1,7 +1,6 @@
 use eframe::egui;
 use flume::Receiver;
 
-use super::affect_lab::AffectLabPanel;
 use super::avatar::AvatarSet;
 use super::character::CharacterPanel;
 use super::settings::{ScheduledJobAction, SettingsPanel};
@@ -23,16 +22,14 @@ enum Workspace {
     Conversation,
     Mind,
     Identity,
-    AffectLab,
     Settings,
 }
 
 impl Workspace {
-    const ALL: [(Self, &'static str); 5] = [
+    const ALL: [(Self, &'static str); 4] = [
         (Self::Conversation, "Conversation"),
         (Self::Mind, "Mind"),
         (Self::Identity, "Identity"),
-        (Self::AffectLab, "Affect lab"),
         (Self::Settings, "Settings"),
     ];
 }
@@ -45,7 +42,6 @@ pub struct AgentApp {
     user_input: String,
     runtime: tokio::runtime::Runtime,
     settings_panel: SettingsPanel,
-    affect_lab: AffectLabPanel,
     character_panel: CharacterPanel,
     avatars: Option<AvatarSet>,
     avatars_loaded: bool,
@@ -200,7 +196,6 @@ impl AgentApp {
             user_input: String::new(),
             runtime,
             settings_panel,
-            affect_lab: AffectLabPanel::new(),
             character_panel: CharacterPanel::new(startup_config),
             avatars: None,
             avatars_loaded: false,
@@ -246,19 +241,14 @@ impl AgentApp {
         app.workspace = match workspace {
             "mind" => Workspace::Mind,
             "identity" => Workspace::Identity,
-            "lab" => Workspace::AffectLab,
             "settings" | "appearance" | "models" => Workspace::Settings,
             _ => Workspace::Conversation,
         };
         if workspace == "appearance" {
             app.settings_panel.open_tab("core.appearance");
         }
-        if workspace == "lab" {
-            app.affect_lab.load_snapshot_fixture();
-        }
         if workspace == "models" {
             app.settings_panel.open_tab("core.general");
-            app.affect_lab.load_model_snapshot_fixture();
         }
         app.chat_history = [
             ("operator", "Keep the sphere visible. I want this to feel like a technical workbench."),
@@ -268,7 +258,7 @@ impl AgentApp {
             role:role.into(), content:content.into(), created_at:chrono::Utc::now(),
             processed:true, turn_id:None,
         }).collect();
-        app.last_journal = Some("Synthetic fixture: the expected steering effect was not established in held-out outputs.".into());
+        app.last_journal = Some("Synthetic fixture: reviewing ongoing context and open threads.".into());
         app.pending_approvals = vec![("fixture / local tool".into(), "Synthetic approval for checking visibility across every workspace. No tool or outreach will execute.".into())];
         app.events = vec![FrontendEvent::Observation(
             "Isolated native UI fixture / no backend or model launched.".into(),
@@ -609,15 +599,6 @@ impl AgentApp {
     }
 
     fn persist_config(&mut self, config: AgentConfig) {
-        if self.affect_lab.provider_change_pending() {
-            self.settings_panel.discard_queued_schedule_changes();
-            self.settings_panel.save_error =
-                Some("Wait for the model provider change to finish before saving settings.".into());
-            self.push_ui_error(
-                "Wait for the model provider change to finish before saving settings.",
-            );
-            return;
-        }
         match self
             .runtime
             .block_on(self.api_client.update_config(&config))
@@ -836,13 +817,6 @@ impl eframe::App for AgentApp {
             self.events.push(event);
         }
 
-        if let Some(config) =
-            self.affect_lab
-                .tick(&self.api_client, &self.runtime, self.settings_panel.show)
-        {
-            self.settings_panel.sync_provider_from_config(&config);
-            self.character_panel.config = self.settings_panel.config.clone();
-        }
         let (approve_tool, dismiss_tool) = self.render_workbench(ctx);
 
         if self.show_loose_arm_confirmation {
