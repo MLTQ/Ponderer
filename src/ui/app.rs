@@ -1,15 +1,17 @@
 use eframe::egui;
-use flume::Receiver;
+use flume::{Receiver, Sender};
 
 use super::avatar::AvatarSet;
 use super::character::CharacterPanel;
 use super::live_avatar::LiveAvatarView;
+use super::optmem_inspector::{OptMemInspectorState, OptMemUiAction};
 use super::settings::{ScheduledJobAction, SettingsPanel};
 use super::token_monitor::TokenMonitorState;
+use super::voice_input::{VoiceEvent, VoiceInputController};
 use crate::api::{
-    AgentVisualState, ApiClient, ChatConversation, ChatMessage, ChatTurnPhase, FrontendEvent,
-    OrientationSummary, RuntimeIntentionSummary, UpdateScheduledJobRequest,
-    DEFAULT_CHAT_CONVERSATION_ID,
+    AgentRuntimeStatus, AgentVisualState, ApiClient, ChatConversation, ChatMessage, ChatTurnPhase,
+    ChatTurnPrompt, FrontendEvent, OrientationSummary, RuntimeIntentionSummary, ScheduledJob,
+    SelfModelResponse, UpdateScheduledJobRequest, DEFAULT_CHAT_CONVERSATION_ID,
 };
 use crate::config::AgentConfig;
 
@@ -70,6 +72,17 @@ pub struct AgentApp {
     token_monitor: TokenMonitorState,
     /// Non-blocking live viewport for the optional avatar-orb diffusion plugin.
     live_avatar: LiveAvatarView,
+    /// Interactive OptMem episodic binary tree & self-model inspector in Mind.
+    optmem_inspector: OptMemInspectorState,
+    /// Non-blocking local push-to-talk voice recorder + CPU Whisper STT controller.
+    voice_input: VoiceInputController,
+    /// Channel for non-blocking background HTTP responses (eliminates egui thread freezes).
+    ui_async_tx: Sender<UiAsyncResult>,
+    ui_async_rx: Receiver<UiAsyncResult>,
+    /// Prevents overlapping periodic background refreshes when the backend is busy.
+    status_refresh_in_flight: bool,
+    history_refresh_in_flight: bool,
+    conversations_refresh_in_flight: bool,
     /// Timestamp when the current visual state was entered (from AgentRuntimeStatus).
     visual_state_since: Option<chrono::DateTime<chrono::Utc>>,
     /// Short description of what the agent is currently doing (from AgentRuntimeStatus).
@@ -87,6 +100,47 @@ pub struct AgentApp {
     event_detail_popup: Option<String>,
     /// Only the opt-in snapshot harness constructs this isolated mode; no backend is launched.
     ui_snapshot: bool,
+}
+
+enum UiAsyncResult {
+    Status(Result<AgentRuntimeStatus, String>),
+    Conversations(Result<Vec<ChatConversation>, String>),
+    ChatHistory {
+        conversation_id: String,
+        result: Result<Vec<ChatMessage>, String>,
+    },
+    ScheduledJobs(Result<Vec<ScheduledJob>, String>),
+    ScheduledJobMutationDone {
+        error: Option<String>,
+        refresh: bool,
+    },
+    MessageSent(Result<(), String>),
+    TurnPrompt {
+        turn_id: String,
+        result: Result<ChatTurnPrompt, String>,
+    },
+    ConversationCreated(Result<ChatConversation, String>),
+    ConversationDeleted {
+        conversation_id: String,
+        result: Result<(), String>,
+    },
+    ConversationRenamed(Result<(), String>),
+    ConfigSaved(Result<AgentConfig, String>),
+    PauseToggled(Result<bool, String>),
+    TurnStopped(Result<bool, String>),
+    LooseModeSet(Result<bool, String>),
+    ToolApproved {
+        tool: String,
+        result: Result<(), String>,
+    },
+    OptMemSnapshot(Result<ponderer_backend::database::OptMemSnapshot, String>),
+    OptMemNoteAdded(Result<ponderer_backend::database::OptMemNote, String>),
+    OptMemNapDone(Result<ponderer_backend::agent::optmem_cycle::OptMemNapReport, String>),
+    OptMemZoom(Result<ponderer_backend::database::OptMemZoomResult, String>),
+    OptMemRecall(Result<Vec<ponderer_backend::database::OptMemNote>, String>),
+    OptMemForgotten(Result<usize, String>),
+    SelfModelLoaded(Result<SelfModelResponse, String>),
+    SelfModelSaved(Result<SelfModelResponse, String>),
 }
 
 struct StreamingChatPreview {
@@ -209,6 +263,7 @@ impl AgentApp {
         let mut settings_panel = SettingsPanel::new(startup_config.clone());
         settings_panel.set_plugin_manifests(plugin_manifests);
         let live_avatar = LiveAvatarView::new(&runtime, !ui_snapshot);
+        let (ui_async_tx, ui_async_rx) = flume::unbounded();
 
         Self {
             events: Vec::new(),
@@ -238,6 +293,13 @@ impl AgentApp {
             raw_feed: super::raw_feed::RawFeed::default(),
             token_monitor: TokenMonitorState::new(),
             live_avatar,
+            optmem_inspector: OptMemInspectorState::new(),
+            voice_input: VoiceInputController::new(),
+            ui_async_tx,
+            ui_async_rx,
+            status_refresh_in_flight: false,
+            history_refresh_in_flight: false,
+            conversations_refresh_in_flight: false,
             visual_state_since: None,
             current_activity: None,
             loose_mode: false,
@@ -304,6 +366,63 @@ impl AgentApp {
             None,
             "complete",
         );
+        app.optmem_inspector.apply_snapshot(
+            ponderer_backend::database::OptMemSnapshot {
+                total_notes: 18,
+                leaf_span: 8,
+                pending_merge_count: 1,
+                frontier_nodes: vec![ponderer_backend::database::OptMemNode {
+                    level: 1,
+                    lo: 0,
+                    hi: 16,
+                    summary: "Built Avatar-Orb on the RTX 2070 SUPER, wired local ReverbTTS voice synthesis, and designed OptMem dream-time tree consolidation.".into(),
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                }],
+                all_nodes: vec![
+                    ponderer_backend::database::OptMemNode {
+                        level: 1,
+                        lo: 0,
+                        hi: 16,
+                        summary: "Built Avatar-Orb on the RTX 2070 SUPER, wired local ReverbTTS voice synthesis, and designed OptMem dream-time tree consolidation.".into(),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    },
+                    ponderer_backend::database::OptMemNode {
+                        level: 0,
+                        lo: 0,
+                        hi: 8,
+                        summary: "Audited Ponderer harness, removed Affect Lab for squidling migration, and fixed P0/P1 reliability bugs.".into(),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    },
+                    ponderer_backend::database::OptMemNode {
+                        level: 0,
+                        lo: 8,
+                        hi: 16,
+                        summary: "Benchmarked SD-Turbo FP16 at 512px anchors + 384px loops and linked ReverbTTS voice playback.".into(),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    },
+                ],
+                tail_notes: vec![
+                    ponderer_backend::database::OptMemNote {
+                        seq: 16,
+                        content: "Integrated native OptMem binary tree with hybrid FTS5 + regex recall.".into(),
+                        source: "agent".into(),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    },
+                    ponderer_backend::database::OptMemNote {
+                        seq: 17,
+                        content: "Overhauled the native desktop workbench aesthetics and moved HTTP calls off the UI thread.".into(),
+                        source: "operator".into(),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    },
+                ],
+                recent_notes: Vec::new(),
+                wake_preview: String::new(),
+            },
+        );
+        app.optmem_inspector.apply_self_model(SelfModelResponse {
+            content: "Curious digital companion who loves building creative tools, physics metaphors, and expressive avatar shifts.".into(),
+            derived_context: String::new(),
+        });
         app
     }
 
@@ -314,329 +433,687 @@ impl AgentApp {
     }
 
     fn refresh_status(&mut self) {
-        match self.runtime.block_on(self.api_client.get_agent_status()) {
-            Ok(status) => {
-                self.current_state = status.visual_state;
-                self.visual_state_since = status.visual_state_since;
-                self.current_activity = status.current_activity;
-                self.loose_mode = status.loose_mode;
-                self.current_intention = status.current_intention;
-            }
-            Err(error) => {
-                tracing::warn!("Failed to refresh backend status: {}", error);
-            }
+        if self.ui_snapshot || self.status_refresh_in_flight {
+            return;
         }
+        self.status_refresh_in_flight = true;
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client.get_agent_status().await.map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::Status(res));
+        });
     }
 
     fn refresh_conversations(&mut self) {
-        match self
-            .runtime
-            .block_on(self.api_client.list_conversations(100))
-        {
-            Ok(conversations) => {
-                self.conversations = conversations;
-                if self
-                    .conversations
-                    .iter()
-                    .all(|c| c.id != self.active_conversation_id)
-                {
-                    self.active_conversation_id = self
-                        .conversations
-                        .first()
-                        .map(|c| c.id.clone())
-                        .unwrap_or_else(|| DEFAULT_CHAT_CONVERSATION_ID.to_string());
-                }
-            }
-            Err(error) => {
-                tracing::warn!("Failed to refresh chat conversations: {}", error);
-                self.push_ui_error(format!("Failed to load conversations: {}", error));
-            }
+        if self.ui_snapshot || self.conversations_refresh_in_flight {
+            return;
         }
+        self.conversations_refresh_in_flight = true;
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client
+                .list_conversations(100)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::Conversations(res));
+        });
     }
 
     fn refresh_chat_history(&mut self) {
-        let conversation_id = self.active_conversation_id.clone();
-        match self
-            .runtime
-            .block_on(self.api_client.list_messages(&conversation_id, 200))
-        {
-            Ok(history) => {
-                self.chat_history = history;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "Failed to refresh chat history for {}: {}",
-                    conversation_id,
-                    error
-                );
-                self.push_ui_error(format!("Failed to load chat history: {}", error));
-            }
+        if self.ui_snapshot || self.history_refresh_in_flight {
+            return;
         }
+        self.history_refresh_in_flight = true;
+        let conversation_id = self.active_conversation_id.clone();
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client
+                .list_messages(&conversation_id, 200)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::ChatHistory {
+                conversation_id,
+                result: res,
+            });
+        });
     }
 
     fn refresh_scheduled_jobs(&mut self) {
-        match self
-            .runtime
-            .block_on(self.api_client.list_scheduled_jobs(200))
-        {
-            Ok(jobs) => {
-                self.settings_panel.set_scheduled_jobs(jobs);
-                self.settings_panel.set_scheduled_jobs_error(None);
-            }
-            Err(error) => {
-                tracing::warn!("Failed to refresh scheduled jobs: {}", error);
-                self.settings_panel
-                    .set_scheduled_jobs_error(Some(format!("Failed to load schedules: {}", error)));
+        if self.ui_snapshot {
+            return;
+        }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client
+                .list_scheduled_jobs(200)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::ScheduledJobs(res));
+        });
+    }
+
+    pub(super) fn refresh_optmem(&mut self) {
+        if self.ui_snapshot {
+            return;
+        }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let snap = client
+                .get_optmem_snapshot()
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::OptMemSnapshot(snap));
+            let sm = client.get_self_model().await.map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::SelfModelLoaded(sm));
+        });
+    }
+
+    pub(super) fn dispatch_optmem_actions(&mut self, actions: Vec<OptMemUiAction>) {
+        if self.ui_snapshot || actions.is_empty() {
+            return;
+        }
+        for action in actions {
+            let client = self.api_client.clone();
+            let tx = self.ui_async_tx.clone();
+            match action {
+                OptMemUiAction::Refresh => self.refresh_optmem(),
+                OptMemUiAction::AddNote(content) => {
+                    self.runtime.spawn(async move {
+                        let res = client
+                            .create_optmem_note(&content, "operator")
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(UiAsyncResult::OptMemNoteAdded(res));
+                    });
+                }
+                OptMemUiAction::TriggerNap => {
+                    self.runtime.spawn(async move {
+                        let res = client
+                            .trigger_optmem_nap(6)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(UiAsyncResult::OptMemNapDone(res));
+                    });
+                }
+                OptMemUiAction::Zoom { lo, hi } => {
+                    self.runtime.spawn(async move {
+                        let res = client
+                            .zoom_optmem_span(lo, hi)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(UiAsyncResult::OptMemZoom(res));
+                    });
+                }
+                OptMemUiAction::Recall(query) => {
+                    self.runtime.spawn(async move {
+                        let res = client
+                            .recall_optmem_notes(&query, 24)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(UiAsyncResult::OptMemRecall(res));
+                    });
+                }
+                OptMemUiAction::Forget { lo, hi } => {
+                    self.runtime.spawn(async move {
+                        let res = client
+                            .forget_optmem_span(lo, hi)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(UiAsyncResult::OptMemForgotten(res));
+                    });
+                }
+                OptMemUiAction::SaveSelfModel(content) => {
+                    self.runtime.spawn(async move {
+                        let res = client
+                            .update_self_model(&content)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(UiAsyncResult::SelfModelSaved(res));
+                    });
+                }
             }
         }
     }
 
-    fn apply_scheduled_job_actions(&mut self, actions: Vec<ScheduledJobAction>) {
-        let mut should_refresh = false;
+    pub(super) fn toggle_pause_async(&mut self) {
+        if self.ui_snapshot {
+            return;
+        }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client.toggle_pause().await.map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::PauseToggled(res));
+        });
+    }
 
-        for action in actions {
-            match action {
-                ScheduledJobAction::Refresh => {
-                    should_refresh = true;
-                }
-                ScheduledJobAction::Create {
-                    name,
-                    prompt,
-                    interval_minutes,
-                    enabled,
-                } => match self.runtime.block_on(self.api_client.create_scheduled_job(
-                    &name,
-                    &prompt,
-                    interval_minutes,
-                )) {
-                    Ok(job) => {
-                        if !enabled {
-                            let request = UpdateScheduledJobRequest {
-                                enabled: Some(false),
-                                ..Default::default()
-                            };
-                            if let Err(error) = self
-                                .runtime
-                                .block_on(self.api_client.update_scheduled_job(&job.id, &request))
-                            {
-                                self.settings_panel.set_scheduled_jobs_error(Some(format!(
-                                    "Created schedule '{}' but failed to disable it: {}",
-                                    name, error
-                                )));
-                                self.push_ui_error(format!(
-                                    "Created schedule '{}' but failed to disable it: {}",
+    pub(super) fn stop_active_turn_async(&mut self) {
+        if self.ui_snapshot {
+            return;
+        }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client.stop_agent_turn().await.map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::TurnStopped(res));
+        });
+    }
+
+    pub(super) fn set_loose_mode_async(&mut self, enabled: bool) {
+        if self.ui_snapshot {
+            return;
+        }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client
+                .set_loose_mode(enabled)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::LooseModeSet(res));
+        });
+    }
+
+    fn approve_tool_async(&mut self, tool: String) {
+        if self.ui_snapshot {
+            return;
+        }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client.approve_tool(&tool).await.map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::ToolApproved { tool, result: res });
+        });
+    }
+
+    fn apply_scheduled_job_actions(&mut self, actions: Vec<ScheduledJobAction>) {
+        if self.ui_snapshot || actions.is_empty() {
+            return;
+        }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let mut should_refresh = false;
+            let mut last_error: Option<String> = None;
+
+            for action in actions {
+                match action {
+                    ScheduledJobAction::Refresh => {
+                        should_refresh = true;
+                    }
+                    ScheduledJobAction::Create {
+                        name,
+                        prompt,
+                        interval_minutes,
+                        enabled,
+                    } => match client
+                        .create_scheduled_job(&name, &prompt, interval_minutes)
+                        .await
+                    {
+                        Ok(job) => {
+                            if !enabled {
+                                let request = UpdateScheduledJobRequest {
+                                    enabled: Some(false),
+                                    ..Default::default()
+                                };
+                                if let Err(error) =
+                                    client.update_scheduled_job(&job.id, &request).await
+                                {
+                                    last_error = Some(format!(
+                                        "Created schedule '{}' but failed to disable it: {}",
+                                        name, error
+                                    ));
+                                }
+                            }
+                            should_refresh = true;
+                        }
+                        Err(error) => {
+                            last_error =
+                                Some(format!("Failed to create schedule '{}': {}", name, error));
+                        }
+                    },
+                    ScheduledJobAction::Update {
+                        job_id,
+                        name,
+                        prompt,
+                        interval_minutes,
+                        enabled,
+                    } => {
+                        let request = UpdateScheduledJobRequest {
+                            name: Some(name.clone()),
+                            prompt: Some(prompt),
+                            interval_minutes: Some(interval_minutes),
+                            enabled: Some(enabled),
+                        };
+                        match client.update_scheduled_job(&job_id, &request).await {
+                            Ok(_) => should_refresh = true,
+                            Err(error) => {
+                                last_error = Some(format!(
+                                    "Failed to update schedule '{}': {}",
                                     name, error
                                 ));
                             }
                         }
-                        should_refresh = true;
                     }
-                    Err(error) => {
-                        self.settings_panel.set_scheduled_jobs_error(Some(format!(
-                            "Failed to create schedule '{}': {}",
-                            name, error
-                        )));
-                        self.push_ui_error(format!(
-                            "Failed to create schedule '{}': {}",
-                            name, error
-                        ));
-                    }
-                },
-                ScheduledJobAction::Update {
-                    job_id,
-                    name,
-                    prompt,
-                    interval_minutes,
-                    enabled,
-                } => {
-                    let request = UpdateScheduledJobRequest {
-                        name: Some(name.clone()),
-                        prompt: Some(prompt),
-                        interval_minutes: Some(interval_minutes),
-                        enabled: Some(enabled),
-                    };
-                    match self
-                        .runtime
-                        .block_on(self.api_client.update_scheduled_job(&job_id, &request))
-                    {
-                        Ok(_) => {
-                            should_refresh = true;
-                        }
-                        Err(error) => {
-                            self.settings_panel.set_scheduled_jobs_error(Some(format!(
-                                "Failed to update schedule '{}': {}",
-                                name, error
-                            )));
-                            self.push_ui_error(format!(
-                                "Failed to update schedule '{}': {}",
-                                name, error
-                            ));
-                        }
-                    }
-                }
-                ScheduledJobAction::Delete { job_id } => {
-                    match self
-                        .runtime
-                        .block_on(self.api_client.delete_scheduled_job(&job_id))
-                    {
-                        Ok(()) => {
-                            should_refresh = true;
-                        }
-                        Err(error) => {
-                            self.settings_panel.set_scheduled_jobs_error(Some(format!(
-                                "Failed to delete schedule '{}': {}",
-                                job_id, error
-                            )));
-                            self.push_ui_error(format!(
-                                "Failed to delete schedule '{}': {}",
-                                job_id, error
-                            ));
+                    ScheduledJobAction::Delete { job_id } => {
+                        match client.delete_scheduled_job(&job_id).await {
+                            Ok(()) => should_refresh = true,
+                            Err(error) => {
+                                last_error = Some(format!(
+                                    "Failed to delete schedule '{}': {}",
+                                    job_id, error
+                                ));
+                            }
                         }
                     }
                 }
             }
-        }
 
-        if should_refresh {
-            self.refresh_scheduled_jobs();
-        }
+            let _ = tx.send(UiAsyncResult::ScheduledJobMutationDone {
+                error: last_error,
+                refresh: should_refresh,
+            });
+        });
     }
 
     fn send_chat_message(&mut self, content: &str) {
+        if self.ui_snapshot {
+            return;
+        }
         let active_conversation = self.active_conversation_id.clone();
         self.clear_live_tool_progress(&active_conversation);
+        self.token_monitor.on_human_interaction();
 
-        match self
-            .runtime
-            .block_on(self.api_client.send_message(&active_conversation, content))
-        {
-            Ok(_message_id) => {
-                tracing::info!("Sent chat message to backend: {}", content);
-                self.token_monitor.on_human_interaction();
-                self.refresh_conversations();
-                self.refresh_chat_history();
-            }
-            Err(error) => {
-                tracing::error!("Failed to send chat message: {}", error);
-                self.push_ui_error(format!("Failed to send message: {}", error));
-            }
-        }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        let body = content.to_string();
+        self.runtime.spawn(async move {
+            let res = client
+                .send_message(&active_conversation, &body)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::MessageSent(res));
+        });
     }
 
     fn open_prompt_inspector_for_turn(&mut self, turn_id: &str) {
-        match self
-            .runtime
-            .block_on(self.api_client.get_turn_prompt(turn_id))
-        {
-            Ok(prompt) => {
-                self.prompt_inspector = Some(PromptInspectorWindow {
-                    open: true,
-                    turn_id: prompt.turn_id,
-                    prompt_text: prompt.prompt_text,
-                    system_prompt_text: prompt.system_prompt_text.unwrap_or_default(),
-                    show_system_prompt: false,
-                    highlight_sections: false,
-                    error: None,
-                });
-            }
-            Err(error) => {
-                tracing::warn!("Failed to fetch turn prompt {}: {}", turn_id, error);
-                self.prompt_inspector = Some(PromptInspectorWindow {
-                    open: true,
-                    turn_id: turn_id.to_string(),
-                    prompt_text: String::new(),
-                    system_prompt_text: String::new(),
-                    show_system_prompt: false,
-                    highlight_sections: false,
-                    error: Some(error.to_string()),
-                });
-                self.push_ui_error(format!("Failed to load turn prompt: {}", error));
-            }
+        if self.ui_snapshot {
+            return;
         }
+        let tid = turn_id.to_string();
+        self.prompt_inspector = Some(PromptInspectorWindow {
+            open: true,
+            turn_id: tid.clone(),
+            prompt_text: "Loading prompt bundle…".to_string(),
+            system_prompt_text: String::new(),
+            show_system_prompt: false,
+            highlight_sections: false,
+            error: None,
+        });
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client.get_turn_prompt(&tid).await.map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::TurnPrompt {
+                turn_id: tid,
+                result: res,
+            });
+        });
     }
 
     fn create_new_conversation(&mut self) {
-        match self
-            .runtime
-            .block_on(self.api_client.create_conversation(None))
-        {
-            Ok(conversation) => {
-                self.active_conversation_id = conversation.id;
-                self.user_input.clear();
-                self.streaming_chat_preview = None;
-                self.refresh_conversations();
-                self.refresh_chat_history();
-            }
-            Err(error) => {
-                tracing::error!("Failed to create conversation: {}", error);
-                self.push_ui_error(format!("Failed to create conversation: {}", error));
-            }
+        if self.ui_snapshot {
+            return;
         }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client
+                .create_conversation(None)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::ConversationCreated(res));
+        });
     }
 
     fn delete_conversation(&mut self, conversation_id: &str) {
-        match self
-            .runtime
-            .block_on(self.api_client.delete_conversation(conversation_id))
-        {
-            Ok(()) => {
-                // If we deleted the active conversation, switch to a different one.
-                if self.active_conversation_id == conversation_id {
-                    self.streaming_chat_preview = None;
-                    self.live_tool_progress
-                        .retain(|e| e.conversation_id != conversation_id);
-                    self.refresh_conversations();
-                    // Pick the first remaining conversation, or create a new one.
-                    if let Some(first) = self.conversations.first() {
-                        self.active_conversation_id = first.id.clone();
-                    } else {
-                        self.create_new_conversation();
-                        return;
-                    }
-                    self.refresh_chat_history();
-                } else {
-                    self.refresh_conversations();
-                }
-            }
-            Err(error) => {
-                tracing::error!("Failed to delete conversation: {}", error);
-                self.push_ui_error(format!("Failed to delete conversation: {}", error));
-            }
+        if self.ui_snapshot {
+            return;
         }
+        let cid = conversation_id.to_string();
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client
+                .delete_conversation(&cid)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::ConversationDeleted {
+                conversation_id: cid,
+                result: res,
+            });
+        });
     }
 
     fn rename_conversation(&mut self, conversation_id: &str, title: &str) {
-        match self.runtime.block_on(
-            self.api_client
-                .update_conversation_title(conversation_id, title),
-        ) {
-            Ok(_) => {
-                self.refresh_conversations();
-            }
-            Err(error) => {
-                tracing::error!("Failed to rename conversation: {}", error);
-                self.push_ui_error(format!("Failed to rename conversation: {}", error));
-            }
+        if self.ui_snapshot {
+            return;
         }
+        let cid = conversation_id.to_string();
+        let new_title = title.to_string();
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client
+                .update_conversation_title(&cid, &new_title)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::ConversationRenamed(res));
+        });
     }
 
     fn persist_config(&mut self, config: AgentConfig) {
-        match self
-            .runtime
-            .block_on(self.api_client.update_config(&config))
-        {
-            Ok(saved) => {
-                self.settings_panel.sync_from_config(saved.clone());
-                self.character_panel.config = saved.clone();
-                self.avatars = None;
-                self.avatars_loaded = false;
-                tracing::info!("Config saved through backend API");
-            }
-            Err(error) => {
-                self.settings_panel.discard_queued_schedule_changes();
-                tracing::error!("Failed to persist config via backend API: {}", error);
-                self.settings_panel.save_error = Some(format!("Save failed: {error}"));
-                self.push_ui_error(format!("Failed to save settings: {}", error));
+        if self.ui_snapshot {
+            return;
+        }
+        let client = self.api_client.clone();
+        let tx = self.ui_async_tx.clone();
+        self.runtime.spawn(async move {
+            let res = client
+                .update_config(&config)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(UiAsyncResult::ConfigSaved(res));
+        });
+    }
+
+    fn drain_async_results(&mut self) {
+        while let Ok(item) = self.ui_async_rx.try_recv() {
+            match item {
+                UiAsyncResult::Status(res) => {
+                    self.status_refresh_in_flight = false;
+                    match res {
+                        Ok(status) => {
+                            self.current_state = status.visual_state;
+                            self.visual_state_since = status.visual_state_since;
+                            self.current_activity = status.current_activity;
+                            self.loose_mode = status.loose_mode;
+                            self.current_intention = status.current_intention;
+                        }
+                        Err(error) => tracing::warn!("Failed to refresh backend status: {}", error),
+                    }
+                }
+                UiAsyncResult::Conversations(res) => {
+                    self.conversations_refresh_in_flight = false;
+                    match res {
+                        Ok(conversations) => {
+                            self.conversations = conversations;
+                            if self
+                                .conversations
+                                .iter()
+                                .all(|c| c.id != self.active_conversation_id)
+                            {
+                                self.active_conversation_id = self
+                                    .conversations
+                                    .first()
+                                    .map(|c| c.id.clone())
+                                    .unwrap_or_else(|| DEFAULT_CHAT_CONVERSATION_ID.to_string());
+                                self.refresh_chat_history();
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!("Failed to refresh chat conversations: {}", error);
+                            self.push_ui_error(format!("Failed to load conversations: {}", error));
+                        }
+                    }
+                }
+                UiAsyncResult::ChatHistory {
+                    conversation_id,
+                    result,
+                } => {
+                    self.history_refresh_in_flight = false;
+                    match result {
+                        Ok(history) => {
+                            if conversation_id == self.active_conversation_id {
+                                self.chat_history = history;
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!("Failed to refresh chat history: {}", error);
+                            self.push_ui_error(format!("Failed to load chat history: {}", error));
+                        }
+                    }
+                }
+                UiAsyncResult::ScheduledJobs(res) => match res {
+                    Ok(jobs) => {
+                        self.settings_panel.set_scheduled_jobs(jobs);
+                        self.settings_panel.set_scheduled_jobs_error(None);
+                    }
+                    Err(error) => {
+                        self.settings_panel
+                            .set_scheduled_jobs_error(Some(format!("Failed to load schedules: {}", error)));
+                    }
+                },
+                UiAsyncResult::ScheduledJobMutationDone { error, refresh } => {
+                    if let Some(err) = error {
+                        self.settings_panel.set_scheduled_jobs_error(Some(err.clone()));
+                        self.push_ui_error(err);
+                    }
+                    if refresh {
+                        self.refresh_scheduled_jobs();
+                    }
+                }
+                UiAsyncResult::MessageSent(res) => match res {
+                    Ok(()) => {
+                        self.refresh_conversations();
+                        self.refresh_chat_history();
+                    }
+                    Err(error) => self.push_ui_error(format!("Failed to send message: {}", error)),
+                },
+                UiAsyncResult::TurnPrompt { turn_id, result } => match result {
+                    Ok(prompt) => {
+                        self.prompt_inspector = Some(PromptInspectorWindow {
+                            open: true,
+                            turn_id: prompt.turn_id,
+                            prompt_text: prompt.prompt_text,
+                            system_prompt_text: prompt.system_prompt_text.unwrap_or_default(),
+                            show_system_prompt: false,
+                            highlight_sections: false,
+                            error: None,
+                        });
+                    }
+                    Err(error) => {
+                        self.prompt_inspector = Some(PromptInspectorWindow {
+                            open: true,
+                            turn_id,
+                            prompt_text: String::new(),
+                            system_prompt_text: String::new(),
+                            show_system_prompt: false,
+                            highlight_sections: false,
+                            error: Some(error.clone()),
+                        });
+                        self.push_ui_error(format!("Failed to load turn prompt: {}", error));
+                    }
+                },
+                UiAsyncResult::ConversationCreated(res) => match res {
+                    Ok(conversation) => {
+                        self.active_conversation_id = conversation.id;
+                        self.user_input.clear();
+                        self.streaming_chat_preview = None;
+                        self.refresh_conversations();
+                        self.refresh_chat_history();
+                    }
+                    Err(error) => {
+                        self.push_ui_error(format!("Failed to create conversation: {}", error));
+                    }
+                },
+                UiAsyncResult::ConversationDeleted {
+                    conversation_id,
+                    result,
+                } => match result {
+                    Ok(()) => {
+                        if self.active_conversation_id == conversation_id {
+                            self.streaming_chat_preview = None;
+                            self.live_tool_progress
+                                .retain(|e| e.conversation_id != conversation_id);
+                        }
+                        self.refresh_conversations();
+                    }
+                    Err(error) => {
+                        self.push_ui_error(format!("Failed to delete conversation: {}", error));
+                    }
+                },
+                UiAsyncResult::ConversationRenamed(res) => match res {
+                    Ok(()) => self.refresh_conversations(),
+                    Err(error) => {
+                        self.push_ui_error(format!("Failed to rename conversation: {}", error));
+                    }
+                },
+                UiAsyncResult::ConfigSaved(res) => match res {
+                    Ok(saved) => {
+                        self.settings_panel.sync_from_config(saved.clone());
+                        self.character_panel.config = saved;
+                        self.avatars = None;
+                        self.avatars_loaded = false;
+                        tracing::info!("Config saved through backend API");
+                    }
+                    Err(error) => {
+                        self.settings_panel.discard_queued_schedule_changes();
+                        self.settings_panel.save_error = Some(format!("Save failed: {error}"));
+                        self.push_ui_error(format!("Failed to save settings: {}", error));
+                    }
+                },
+                UiAsyncResult::PauseToggled(res) => match res {
+                    Ok(paused) => {
+                        self.current_state = if paused {
+                            AgentVisualState::Paused
+                        } else {
+                            AgentVisualState::Idle
+                        };
+                    }
+                    Err(error) => self.push_ui_error(format!("Failed to toggle pause: {error}")),
+                },
+                UiAsyncResult::TurnStopped(res) => match res {
+                    Ok(_) => {
+                        let active = self.active_conversation_id.clone();
+                        self.streaming_chat_preview = None;
+                        self.clear_live_tool_progress(&active);
+                        self.refresh_conversations();
+                        self.refresh_chat_history();
+                        self.current_state = AgentVisualState::Idle;
+                    }
+                    Err(error) => {
+                        self.push_ui_error(format!("Failed to stop active turn: {error}"));
+                    }
+                },
+                UiAsyncResult::LooseModeSet(res) => match res {
+                    Ok(enabled) => {
+                        self.loose_mode = enabled;
+                        self.settings_panel.sync_loose_action(enabled);
+                        self.current_state = AgentVisualState::Idle;
+                    }
+                    Err(error) => {
+                        self.push_ui_error(format!("Failed to update self-directed mode: {error}"));
+                    }
+                },
+                UiAsyncResult::ToolApproved { tool, result } => match result {
+                    Ok(()) => {
+                        tracing::info!("Session approval granted for: {}", tool);
+                        self.pending_approvals.retain(|(t, _)| t != &tool);
+                    }
+                    Err(error) => self.push_ui_error(format!("Failed to approve tool: {}", error)),
+                },
+                UiAsyncResult::OptMemSnapshot(res) => match res {
+                    Ok(snap) => self.optmem_inspector.apply_snapshot(snap),
+                    Err(error) => {
+                        self.optmem_inspector.busy_status = None;
+                        self.optmem_inspector.status_banner =
+                            Some(format!("OptMem load failed: {error}"));
+                    }
+                },
+                UiAsyncResult::OptMemNoteAdded(res) => match res {
+                    Ok(note) => {
+                        self.optmem_inspector.status_banner =
+                            Some(format!("Saved episodic note #{}", note.seq));
+                        self.refresh_optmem();
+                    }
+                    Err(error) => {
+                        self.optmem_inspector.status_banner =
+                            Some(format!("Failed to save note: {error}"));
+                    }
+                },
+                UiAsyncResult::OptMemNapDone(res) => match res {
+                    Ok(report) => {
+                        self.optmem_inspector.busy_status = None;
+                        self.optmem_inspector.status_banner = Some(format!(
+                            "Consolidated {} branch{} ({} remaining){}",
+                            report.merged_count,
+                            if report.merged_count == 1 { "" } else { "es" },
+                            report.remaining_pending,
+                            if report.used_fallback {
+                                " · extractive fallback"
+                            } else {
+                                ""
+                            }
+                        ));
+                        self.refresh_optmem();
+                    }
+                    Err(error) => {
+                        self.optmem_inspector.busy_status = None;
+                        self.optmem_inspector.status_banner =
+                            Some(format!("Nap consolidation failed: {error}"));
+                    }
+                },
+                UiAsyncResult::OptMemZoom(res) => match res {
+                    Ok(zoom) => self.optmem_inspector.zoomed = Some(zoom),
+                    Err(error) => {
+                        self.optmem_inspector.status_banner = Some(format!("Zoom failed: {error}"));
+                    }
+                },
+                UiAsyncResult::OptMemRecall(res) => match res {
+                    Ok(matches) => self.optmem_inspector.recall_results = Some(matches),
+                    Err(error) => {
+                        self.optmem_inspector.status_banner =
+                            Some(format!("Recall failed: {error}"));
+                    }
+                },
+                UiAsyncResult::OptMemForgotten(res) => match res {
+                    Ok(removed) => {
+                        self.optmem_inspector.zoomed = None;
+                        self.optmem_inspector.status_banner = Some(format!(
+                            "Dropped {removed} summary node(s); raw notes preserved for next nap."
+                        ));
+                        self.refresh_optmem();
+                    }
+                    Err(error) => {
+                        self.optmem_inspector.status_banner =
+                            Some(format!("Forget failed: {error}"));
+                    }
+                },
+                UiAsyncResult::SelfModelLoaded(res) => {
+                    if let Ok(model) = res {
+                        self.optmem_inspector.apply_self_model(model);
+                    }
+                }
+                UiAsyncResult::SelfModelSaved(res) => match res {
+                    Ok(model) => {
+                        self.optmem_inspector.self_model_dirty = false;
+                        self.optmem_inspector.apply_self_model(model);
+                        self.optmem_inspector.status_banner =
+                            Some("Self-model saved (KV-cache prefix updated).".to_string());
+                    }
+                    Err(error) => {
+                        self.optmem_inspector.status_banner =
+                            Some(format!("Failed to save self-model: {error}"));
+                    }
+                },
             }
         }
     }
@@ -705,6 +1182,26 @@ impl eframe::App for AgentApp {
             let config = self.settings_panel.config.clone();
             self.load_avatars(ctx, &config);
             self.avatars_loaded = true;
+        }
+
+        self.drain_async_results();
+        if let Some(voice_event) = self.voice_input.poll() {
+            match voice_event {
+                VoiceEvent::Transcribed { text, elapsed_ms } => {
+                    tracing::info!("Voice transcribed in {}ms: {}", elapsed_ms, text);
+                    if self.voice_input.auto_send() {
+                        self.send_chat_message(&text);
+                    } else {
+                        if !self.user_input.trim().is_empty() && !self.user_input.ends_with(' ') {
+                            self.user_input.push(' ');
+                        }
+                        self.user_input.push_str(&text);
+                    }
+                }
+                VoiceEvent::Error(err) => {
+                    self.push_ui_error(format!("Voice input: {err}"));
+                }
+            }
         }
 
         if self.last_chat_refresh.elapsed() > std::time::Duration::from_secs(2) {
@@ -884,16 +1381,7 @@ impl eframe::App for AgentApp {
                     });
                 });
             if arm {
-                match self.runtime.block_on(self.api_client.set_loose_mode(true)) {
-                    Ok(enabled) => {
-                        self.loose_mode = enabled;
-                        self.settings_panel.sync_loose_action(enabled);
-                        self.current_state = AgentVisualState::Idle;
-                    }
-                    Err(error) => {
-                        self.push_ui_error(format!("Failed to arm Loose mode: {}", error));
-                    }
-                }
+                self.set_loose_mode_async(true);
                 self.show_loose_arm_confirmation = false;
             } else if cancel {
                 self.show_loose_arm_confirmation = false;
@@ -1120,14 +1608,8 @@ impl eframe::App for AgentApp {
             self.apply_scheduled_job_actions(scheduled_job_actions);
         }
 
-        if let Some(ref tool) = approve_tool {
-            match self.runtime.block_on(self.api_client.approve_tool(tool)) {
-                Ok(()) => {
-                    tracing::info!("Session approval granted for: {}", tool);
-                    self.pending_approvals.retain(|(t, _)| t != tool);
-                }
-                Err(e) => self.push_ui_error(format!("Failed to approve tool: {}", e)),
-            }
+        if let Some(tool) = approve_tool {
+            self.approve_tool_async(tool);
         }
         if let Some(ref tool) = dismiss_tool {
             self.pending_approvals.retain(|(t, _)| t != tool);

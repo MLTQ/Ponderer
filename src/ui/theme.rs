@@ -62,11 +62,11 @@ impl Palette {
             config.base_color[2],
         );
         let gray = |dark, light| Color32::from_gray(if config.dark { dark } else { light });
-        let background = blend(gray(16, 239), base, if config.dark { 0.055 } else { 0.07 });
-        let panel = blend(gray(22, 249), base, 0.055);
-        let raised = blend(gray(31, 229), base, 0.08);
-        let scope = blend(gray(7, 230), base, 0.045);
-        let soft = blend(panel, base, if config.dark { 0.14 } else { 0.13 });
+        let background = blend(gray(13, 241), base, if config.dark { 0.065 } else { 0.07 });
+        let panel = blend(gray(21, 251), base, if config.dark { 0.07 } else { 0.055 });
+        let raised = blend(gray(30, 232), base, if config.dark { 0.10 } else { 0.08 });
+        let scope = blend(gray(8, 231), base, 0.05);
+        let soft = blend(panel, base, if config.dark { 0.16 } else { 0.13 });
         let reference = [background, panel, raised, scope, soft]
             .into_iter()
             .max_by(|a, b| {
@@ -84,20 +84,20 @@ impl Palette {
             panel,
             raised,
             scope,
-            border: blend(gray(60, 183), base, 0.13),
-            text: readable(blend(gray(229, 26), base, 0.08), reference, config.dark),
-            muted: readable(blend(gray(160, 85), base, 0.12), reference, config.dark),
+            border: blend(gray(52, 195), base, 0.15),
+            text: readable(blend(gray(236, 22), base, 0.06), reference, config.dark),
+            muted: readable(blend(gray(162, 86), base, 0.10), reference, config.dark),
             accent,
             soft,
-            wire: blend(scope, accent, 0.46),
+            wire: blend(scope, accent, 0.50),
             trace_hot: readable(
                 Color32::from_rgb(base.b(), base.r(), base.g()),
                 reference,
                 config.dark,
             ),
             // Safety meanings remain recognizably amber/red, independent of base hue.
-            warning: readable(Color32::from_rgb(224, 172, 78), reference, config.dark),
-            error: readable(Color32::from_rgb(235, 114, 97), reference, config.dark),
+            warning: readable(Color32::from_rgb(232, 178, 78), reference, config.dark),
+            error: readable(Color32::from_rgb(239, 114, 102), reference, config.dark),
         }
     }
 }
@@ -132,8 +132,8 @@ pub fn apply(ctx: &egui::Context, config: &AppearanceConfig) {
     visuals.error_fg_color = colors.error;
     visuals.selection.bg_fill = colors.soft;
     visuals.selection.stroke = Stroke::new(1.0_f32, colors.accent);
-    visuals.window_rounding = Rounding::same(1.0);
-    visuals.menu_rounding = Rounding::same(1.0);
+    visuals.window_rounding = Rounding::same(10.0);
+    visuals.menu_rounding = Rounding::same(8.0);
     visuals.window_stroke = Stroke::new(1.0_f32, colors.border);
     for widget in [
         &mut visuals.widgets.noninteractive,
@@ -142,12 +142,14 @@ pub fn apply(ctx: &egui::Context, config: &AppearanceConfig) {
         &mut visuals.widgets.active,
         &mut visuals.widgets.open,
     ] {
-        widget.rounding = Rounding::same(1.0);
+        widget.rounding = Rounding::same(7.0);
         widget.bg_fill = colors.panel;
         widget.weak_bg_fill = colors.panel;
         widget.bg_stroke = Stroke::new(1.0_f32, colors.border);
         widget.fg_stroke = Stroke::new(1.0_f32, colors.text);
     }
+    visuals.widgets.inactive.bg_fill = colors.raised;
+    visuals.widgets.inactive.weak_bg_fill = colors.panel;
     visuals.widgets.hovered.bg_fill = colors.raised;
     visuals.widgets.hovered.weak_bg_fill = colors.soft;
     visuals.widgets.hovered.bg_stroke.color = colors.accent;
@@ -157,21 +159,24 @@ pub fn apply(ctx: &egui::Context, config: &AppearanceConfig) {
     visuals.widgets.open.bg_fill = colors.soft;
     ctx.set_visuals(visuals);
     ctx.style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-        style.spacing.button_padding = egui::vec2(9.0, 5.0);
-        style.spacing.window_margin = egui::Margin::same(12.0);
+        style.spacing.item_spacing = egui::vec2(9.0, 8.0);
+        style.spacing.button_padding = egui::vec2(11.0, 6.0);
+        style.spacing.window_margin = egui::Margin::same(14.0);
         style
             .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::monospace(18.0));
+            .insert(egui::TextStyle::Heading, egui::FontId::proportional(19.0));
         style
             .text_styles
             .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
         style
             .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::monospace(12.0));
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(12.5));
         style
             .text_styles
             .insert(egui::TextStyle::Small, egui::FontId::monospace(11.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.5));
     });
     ctx.data_mut(|data| {
         data.insert_temp(egui::Id::new("workbench_palette"), colors);

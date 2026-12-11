@@ -4,16 +4,51 @@ use super::{
     Workspace,
 };
 use crate::api::AgentVisualState;
+use crate::ui::voice_input::VoiceState;
 use crate::ui::{chat, theme, token_monitor};
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, RichText, Rounding, Stroke};
 
 fn label(ui: &mut egui::Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .monospace()
-            .small()
+            .strong()
+            .size(11.0)
             .color(theme::palette(ui).accent),
     );
+}
+
+fn status_dot(ui: &mut egui::Ui, state: &AgentVisualState) {
+    let colors = theme::palette(ui);
+    let color = match state {
+        AgentVisualState::Writing | AgentVisualState::Happy => {
+            egui::Color32::from_rgb(100, 228, 255)
+        }
+        AgentVisualState::Thinking | AgentVisualState::Reading => colors.accent,
+        AgentVisualState::Paused | AgentVisualState::Confused => colors.warning,
+        AgentVisualState::Idle => colors.muted,
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.2, color);
+}
+
+fn card_frame(colors: theme::Palette) -> egui::Frame {
+    egui::Frame::none()
+        .fill(colors.panel)
+        .rounding(Rounding::same(11.0))
+        .stroke(Stroke::new(1.0_f32, colors.border))
+        .inner_margin(egui::Margin::same(11.0))
+}
+
+fn render_card<R>(
+    ui: &mut egui::Ui,
+    colors: theme::Palette,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    card_frame(colors).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        add_contents(ui)
+    })
 }
 
 impl AgentApp {
@@ -24,6 +59,12 @@ impl AgentApp {
         self.workspace = workspace;
         self.settings_panel.show = workspace == Workspace::Settings;
         self.character_panel.show = workspace == Workspace::Identity;
+        if workspace == Workspace::Mind
+            && !self.ui_snapshot
+            && !self.optmem_inspector.loaded_once
+        {
+            self.refresh_optmem();
+        }
         if workspace == Workspace::Settings
             && !self.ui_snapshot
             && !self.settings_panel.has_unsaved_schedule_changes()
@@ -38,110 +79,235 @@ impl AgentApp {
     ) -> (Option<String>, Option<String>) {
         let mut approve = None;
         let mut dismiss = None;
-        egui::TopBottomPanel::top("workbench_chrome").show(ctx, |ui| {
-            let colors = theme::palette(ui);
-            ui.horizontal_wrapped(|ui| {
-                crate::ui::sprite::render_agent_sprite(ui, &self.current_state, self.avatars.as_mut());
-                ui.label(RichText::new(self.settings_panel.config.character_display_name().to_uppercase()).monospace().size(16.0));
-                ui.separator();
-                if self.ui_snapshot {ui.small("Isolated snapshot · synthetic data");}
-                ui.monospace(format!("{:?}", self.current_state));
-                if let Some(since) = self.visual_state_since {
-                    let elapsed = chrono::Utc::now().signed_duration_since(since).num_seconds().max(0) as u64;
-                    ui.label(RichText::new(format_elapsed(elapsed)).monospace().small().color(if elapsed > 30 {colors.warning} else {colors.muted}));
-                }
-                let paused = self.current_state == AgentVisualState::Paused;
-                if ui.button(if paused { "Resume loop" } else { "Pause loop" }).clicked() {
-                    match self.runtime.block_on(self.api_client.toggle_pause()) {
-                        Ok(paused) => self.current_state = if paused {AgentVisualState::Paused} else {AgentVisualState::Idle},
-                        Err(error) => self.push_ui_error(format!("Failed to toggle pause: {error}")),
+        let chrome_palette = theme::Palette::from_config(&self.settings_panel.config.appearance);
+        egui::TopBottomPanel::top("workbench_chrome")
+            .frame(
+                egui::Frame::none()
+                    .fill(chrome_palette.panel)
+                    .stroke(Stroke::new(1.0_f32, chrome_palette.border))
+                    .inner_margin(egui::Margin::symmetric(14.0, 9.0)),
+            )
+            .show(ctx, |ui| {
+                let colors = theme::palette(ui);
+                ui.horizontal_wrapped(|ui| {
+                    crate::ui::sprite::render_agent_sprite(
+                        ui,
+                        &self.current_state,
+                        self.avatars.as_mut(),
+                    );
+                    ui.label(
+                        RichText::new(self.settings_panel.config.character_display_name())
+                            .strong()
+                            .size(16.5)
+                            .color(colors.text),
+                    );
+                    if self.ui_snapshot {
+                        ui.label(
+                            RichText::new("snapshot")
+                                .monospace()
+                                .small()
+                                .color(colors.muted),
+                        );
                     }
-                }
-                if ui.button(RichText::new("Stop turn").color(colors.error)).clicked() {
-                    match self.runtime.block_on(self.api_client.stop_agent_turn()) {
-                        Ok(_) => {
-                            let active = self.active_conversation_id.clone();
-                            self.streaming_chat_preview = None;
-                            self.clear_live_tool_progress(&active);
-                            self.refresh_conversations();
-                            self.refresh_chat_history();
-                            self.current_state = AgentVisualState::Idle;
-                        }
-                        Err(error) => self.push_ui_error(format!("Failed to stop active turn: {error}")),
+                    egui::Frame::none()
+                        .fill(colors.background)
+                        .rounding(Rounding::same(12.0))
+                        .stroke(Stroke::new(1.0_f32, colors.border))
+                        .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                status_dot(ui, &self.current_state);
+                                ui.label(
+                                    RichText::new(format!("{:?}", self.current_state))
+                                        .monospace()
+                                        .small()
+                                        .color(colors.text),
+                                );
+                                if let Some(since) = self.visual_state_since {
+                                    let elapsed = chrono::Utc::now()
+                                        .signed_duration_since(since)
+                                        .num_seconds()
+                                        .max(0) as u64;
+                                    ui.label(
+                                        RichText::new(format_elapsed(elapsed))
+                                            .monospace()
+                                            .small()
+                                            .color(if elapsed > 30 {
+                                                colors.warning
+                                            } else {
+                                                colors.muted
+                                            }),
+                                    );
+                                }
+                            });
+                        });
+
+                    ui.add_space(6.0);
+                    let paused = self.current_state == AgentVisualState::Paused;
+                    if ui
+                        .button(if paused { "Resume loop" } else { "Pause loop" })
+                        .clicked()
+                    {
+                        self.toggle_pause_async();
                     }
+                    if ui
+                        .button(RichText::new("Stop turn").color(colors.error))
+                        .clicked()
+                    {
+                        self.stop_active_turn_async();
+                    }
+                    if self.loose_mode {
+                        if ui
+                            .button(RichText::new("Disarm self-directed").color(colors.warning))
+                            .clicked()
+                        {
+                            self.set_loose_mode_async(false);
+                        }
+                    } else {
+                        ui.menu_button("Permissions", |ui| {
+                            ui.small("Reflection does not expand tool permissions.");
+                            ui.label("Self-directed (Loose) permits local shell and filesystem work without routine approval. External and identity gates remain.");
+                            if ui.button("Arm self-directed work").clicked() {
+                                self.show_loose_arm_confirmation = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Autonomy & contact settings").clicked() {
+                                self.select_workspace(Workspace::Settings);
+                                self.settings_panel.open_tab("core.loops");
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                });
+                if let Some(activity) = &self.current_activity {
+                    ui.label(RichText::new(activity).small().color(colors.muted));
                 }
-                if self.loose_mode {
-                    if ui.button(RichText::new("Disarm self-directed").color(colors.warning)).clicked() {
-                        match self.runtime.block_on(self.api_client.set_loose_mode(false)) {
-                            Ok(enabled) => {self.loose_mode = enabled; self.settings_panel.sync_loose_action(enabled); self.current_state = AgentVisualState::Idle;}
-                            Err(error) => self.push_ui_error(format!("Failed to disarm self-directed work: {error}")),
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (workspace, title) in Workspace::ALL {
+                        let active = self.workspace == workspace;
+                        let button = egui::Button::new(
+                            RichText::new(title)
+                                .strong()
+                                .color(if active { colors.accent } else { colors.muted }),
+                        )
+                        .fill(if active {
+                            colors.soft
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if active {
+                                colors.accent
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            },
+                        ))
+                        .rounding(Rounding::same(8.0));
+                        if ui.add(button).clicked() {
+                            self.select_workspace(workspace);
                         }
                     }
-                } else {
-                    ui.menu_button("Permissions", |ui| {
-                        ui.small("Reflection does not expand tool permissions.");
-                        ui.label("Self-directed (Loose) permits local shell and filesystem work without routine approval. External and identity gates remain.");
-                        if ui.button("Arm self-directed work").clicked() {
-                            self.show_loose_arm_confirmation = true;
-                            ui.close_menu();
-                        }
-                        if ui.button("Autonomy & contact settings").clicked() {
-                            self.select_workspace(Workspace::Settings);
-                            self.settings_panel.open_tab("core.loops");
-                            ui.close_menu();
-                        }
-                    });
-                }
+                    if self.settings_panel.has_unsaved_changes() {
+                        ui.label(
+                            RichText::new("● UNSAVED DRAFT")
+                                .monospace()
+                                .small()
+                                .color(colors.warning),
+                        );
+                    }
+                    if let Some(error) = &self.settings_panel.save_error {
+                        ui.colored_label(colors.error, error);
+                    }
+                });
             });
-            if let Some(activity) = &self.current_activity {ui.small(activity);}
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                for (workspace, title) in Workspace::ALL {
-                    if ui.selectable_label(self.workspace == workspace, title).clicked() {self.select_workspace(workspace);}
-                }
-                if self.settings_panel.has_unsaved_changes() {ui.colored_label(colors.warning, "UNSAVED DRAFT");}
-                if let Some(error) = &self.settings_panel.save_error {ui.colored_label(colors.error, error);}
-            });
-        });
 
         // Never place approvals inside a hideable panel or behind a workspace tab.
         if !self.pending_approvals.is_empty() {
-            egui::TopBottomPanel::top("workbench_approvals").show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(150.0)
-                    .show(ui, |ui| {
-                        for (tool, reason) in &self.pending_approvals {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(format!("Approval: {tool}"))
-                                        .monospace()
-                                        .color(theme::palette(ui).warning),
-                                );
-                                if ui.button("Allow this session").clicked() {
-                                    approve = Some(tool.clone());
-                                }
-                                if ui.button("Dismiss").clicked() {
-                                    dismiss = Some(tool.clone());
-                                }
-                            });
-                            ui.add(egui::Label::new(reason).wrap());
-                        }
-                    });
-            });
+            let p = theme::Palette::from_config(&self.settings_panel.config.appearance);
+            egui::TopBottomPanel::top("workbench_approvals")
+                .frame(
+                    egui::Frame::none()
+                        .fill(p.raised)
+                        .stroke(Stroke::new(1.5_f32, p.warning))
+                        .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
+                )
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(150.0)
+                        .show(ui, |ui| {
+                            for (tool, reason) in &self.pending_approvals {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("Approval: {tool}"))
+                                            .monospace()
+                                            .strong()
+                                            .color(theme::palette(ui).warning),
+                                    );
+                                    if ui.button("Allow this session").clicked() {
+                                        approve = Some(tool.clone());
+                                    }
+                                    if ui.button("Dismiss").clicked() {
+                                        dismiss = Some(tool.clone());
+                                    }
+                                });
+                                ui.add(egui::Label::new(reason).wrap());
+                            }
+                        });
+                });
         }
 
-        egui::TopBottomPanel::bottom("workbench_footer").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.small(format!("Model: {}", self.settings_panel.config.llm_model));
+        let footer_palette = theme::Palette::from_config(&self.settings_panel.config.appearance);
+        egui::TopBottomPanel::bottom("workbench_footer")
+            .frame(
+                egui::Frame::none()
+                    .fill(footer_palette.panel)
+                    .stroke(Stroke::new(1.0_f32, footer_palette.border))
+                    .inner_margin(egui::Margin::symmetric(14.0, 5.0)),
+            )
+            .show(ctx, |ui| {
+                let colors = theme::palette(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Model: {}",
+                            self.settings_panel.config.llm_model
+                        ))
+                        .monospace()
+                        .small()
+                        .color(colors.muted),
+                    );
+                    ui.label(RichText::new("·").color(colors.border));
+                    let optmem_label = match &self.optmem_inspector.snapshot {
+                        Some(s) => format!("OptMem: {} notes", s.total_notes),
+                        None => "OptMem: active".to_string(),
+                    };
+                    ui.label(
+                        RichText::new(optmem_label)
+                            .monospace()
+                            .small()
+                            .color(colors.muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("API: {}", self.api_client.base_url()))
+                                .monospace()
+                                .small()
+                                .color(colors.muted),
+                        );
+                    });
+                });
             });
-        });
         egui::TopBottomPanel::bottom(if self.show_event_tape {
             "event_tape_open"
         } else {
             "event_tape_closed"
         })
         .resizable(self.show_event_tape)
-        .default_height(if self.show_event_tape { 150.0 } else { 32.0 })
+        .default_height(if self.show_event_tape { 142.0 } else { 32.0 })
         .height_range(if self.show_event_tape {
             70.0..=220.0
         } else {
@@ -170,41 +336,91 @@ impl AgentApp {
             }
         });
 
-        egui::SidePanel::right("instrument_rail").resizable(true).default_width(320.0)
-            .width_range(250.0..=520.0).show(ctx, |ui| {
-                egui::ScrollArea::vertical().id_salt("instrument_rail_scroll").show(ui, |ui| {
-                    if self
-                        .live_avatar
-                        .sync_and_render(ui, &self.settings_panel.config)
-                    {
-                        ui.separator();
-                    }
-                    label(ui, "Novelty");
-                    token_monitor::render(ui, &mut self.token_monitor);
-                    ui.small(format!("{} samples · {} paths · latest {:.3}", self.token_monitor.trace_len(), self.token_monitor.path_count(), self.token_monitor.last_novelty()));
-                    if let Some(readout) = self.token_monitor.latest_readout() {
-                        egui::Grid::new("token_readout").num_columns(2).show(ui, |ui| {
-                            ui.small("selected novelty");ui.monospace(format!("{:.3}",readout.novelty));ui.end_row();
-                            ui.small("logprob");ui.monospace(readout.logprob.map(|n|format!("{n:.3}")).unwrap_or_else(||"n/a".into()));ui.end_row();
-                            ui.small("entropy");ui.monospace(readout.entropy.map(|n|format!("{n:.3}")).unwrap_or_else(||"n/a".into()));ui.end_row();
+        egui::SidePanel::right("instrument_rail")
+            .resizable(true)
+            .default_width(326.0)
+            .width_range(250.0..=520.0)
+            .show(ctx, |ui| {
+                let colors = theme::palette(ui);
+                egui::ScrollArea::vertical()
+                    .id_salt("instrument_rail_scroll")
+                    .show(ui, |ui| {
+                        if self
+                            .live_avatar
+                            .sync_and_render(ui, &self.settings_panel.config)
+                        {
+                            ui.add_space(8.0);
+                        }
+
+                        render_card(ui, colors, |ui| {
+                            label(ui, "Novelty");
+                            ui.add_space(4.0);
+                            token_monitor::render(ui, &mut self.token_monitor);
+                            ui.small(format!(
+                                "{} samples · {} paths · latest {:.3}",
+                                self.token_monitor.trace_len(),
+                                self.token_monitor.path_count(),
+                                self.token_monitor.last_novelty()
+                            ));
+                            if let Some(readout) = self.token_monitor.latest_readout() {
+                                egui::Grid::new("token_readout")
+                                    .num_columns(2)
+                                    .show(ui, |ui| {
+                                        ui.small("selected novelty");
+                                        ui.monospace(format!("{:.3}", readout.novelty));
+                                        ui.end_row();
+                                        ui.small("logprob");
+                                        ui.monospace(
+                                            readout
+                                                .logprob
+                                                .map(|n| format!("{n:.3}"))
+                                                .unwrap_or_else(|| "n/a".into()),
+                                        );
+                                        ui.end_row();
+                                        ui.small("entropy");
+                                        ui.monospace(
+                                            readout
+                                                .entropy
+                                                .map(|n| format!("{n:.3}"))
+                                                .unwrap_or_else(|| "n/a".into()),
+                                        );
+                                        ui.end_row();
+                                    });
+                                ui.small(format!("Metric: {}", readout.metric_source));
+                                ui.small(format!("Generation: {}", readout.source));
+                            } else {
+                                ui.small("No token samples yet.");
+                            }
+                            egui::CollapsingHeader::new("About this plot").show(ui, |ui| {
+                                ui.small("A deterministic novelty walk, not a projection of hidden activations. Lexical fallback is used when provider probabilities are missing.");
+                                ui.small("Drag to orbit, scroll to zoom, double-click to reset. Camera motion does not add samples.");
+                            });
                         });
-                        ui.small(format!("Metric: {}", readout.metric_source));
-                        ui.small(format!("Generation: {}", readout.source));
-                    } else {ui.small("No token samples yet.");}
-                    egui::CollapsingHeader::new("About this plot").show(ui, |ui| {
-                        ui.small("A deterministic novelty walk, not a projection of hidden activations. Lexical fallback is used when provider probabilities are missing.");
-                        ui.small("Drag to orbit, scroll to zoom, double-click to reset. Camera motion does not add samples.");
+
+                        ui.add_space(8.0);
+                        render_card(ui, colors, |ui| {
+                            self.render_intention(ui);
+                        });
+
+                        ui.add_space(8.0);
+                        render_card(ui, colors, |ui| {
+                            label(ui, "JOURNAL");
+                            if let Some(journal) = &self.last_journal {
+                                ui.add(egui::Label::new(journal).wrap());
+                            } else {
+                                ui.weak("No journal entry received in this session.");
+                            }
+                            if let Some(action) = &self.last_action {
+                                ui.separator();
+                                label(ui, "LAST ACTION");
+                                ui.add(egui::Label::new(action).wrap());
+                            }
+                            ui.add_space(4.0);
+                            egui::CollapsingHeader::new("Raw stream").show(ui, |ui| {
+                                self.raw_feed.render(ui);
+                            });
+                        });
                     });
-                    ui.separator();
-                    self.render_intention(ui);
-                    ui.separator();
-                    label(ui, "Journal");
-                    if let Some(journal) = &self.last_journal {ui.add(egui::Label::new(journal).wrap());} else {ui.weak("No journal entry received in this session.");}
-                    if let Some(action) = &self.last_action {ui.separator();label(ui,"Last action");ui.add(egui::Label::new(action).wrap());}
-                    egui::CollapsingHeader::new("Raw stream").show(ui, |ui| {
-                        self.raw_feed.render(ui);
-                    });
-                });
             });
 
         let mut config_to_save = None;
@@ -231,7 +447,7 @@ impl AgentApp {
     }
 
     fn render_intention(&self, ui: &mut egui::Ui) {
-        label(ui, if self.loose_mode { "Goal" } else { "Intention" });
+        label(ui, if self.loose_mode { "GOAL" } else { "INTENTION" });
         if let Some(intention) = &self.current_intention {
             ui.add(egui::Label::new(&intention.summary).wrap());
             ui.small(format!(
@@ -248,32 +464,44 @@ impl AgentApp {
     }
 
     fn render_mind(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Mind");
+        let colors = theme::palette(ui);
+        ui.heading("Mind & Episodic Memory");
         egui::ScrollArea::vertical()
             .id_salt("mind_workspace")
             .show(ui, |ui| {
-                self.render_intention(ui);
-                if let Some(orientation) = &self.last_orientation {
+                let optmem_actions = self.optmem_inspector.render(ui);
+                if !optmem_actions.is_empty() {
+                    self.dispatch_optmem_actions(optmem_actions);
+                }
+
+                ui.add_space(10.0);
+                render_card(ui, colors, |ui| {
+                    self.render_intention(ui);
+                    if let Some(orientation) = &self.last_orientation {
+                        ui.separator();
+                        label(ui, "ORIENTATION");
+                        ui.label(&orientation.disposition);
+                        ui.small(format!("{} anomalies", orientation.anomaly_count));
+                    }
                     ui.separator();
-                    label(ui, "Orientation");
-                    ui.label(&orientation.disposition);
-                    ui.small(format!("{} anomalies", orientation.anomaly_count));
-                }
-                ui.separator();
-                label(ui, "LATEST REFLECTION");
-                if let Some(journal) = &self.last_journal {
-                    ui.add(egui::Label::new(journal).wrap());
-                } else {
-                    ui.weak("No journal entry received in this session.");
-                }
-                if let Some(action) = &self.last_action {
-                    ui.separator();
-                    label(ui, "LAST ACTION");
-                    ui.add(egui::Label::new(action).wrap());
-                }
-                ui.separator();
-                label(ui, "RECORDED ACTIVITY");
-                chat::render_event_log(ui, &self.events, &mut self.event_detail_popup);
+                    label(ui, "LATEST REFLECTION");
+                    if let Some(journal) = &self.last_journal {
+                        ui.add(egui::Label::new(journal).wrap());
+                    } else {
+                        ui.weak("No journal entry received in this session.");
+                    }
+                    if let Some(action) = &self.last_action {
+                        ui.separator();
+                        label(ui, "LAST ACTION");
+                        ui.add(egui::Label::new(action).wrap());
+                    }
+                });
+
+                ui.add_space(10.0);
+                render_card(ui, colors, |ui| {
+                    label(ui, "RECORDED ACTIVITY");
+                    chat::render_event_log(ui, &self.events, &mut self.event_detail_popup);
+                });
             });
     }
 
@@ -288,7 +516,7 @@ impl AgentApp {
                 .map(conversation_display_label)
                 .unwrap_or_else(|| "Default chat".into());
             egui::ComboBox::from_id_salt("chat_conversation_picker")
-                .width(240.0)
+                .width(190.0)
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
                     for conversation in &self.conversations {
@@ -412,36 +640,91 @@ impl AgentApp {
                 .layout(layout),
         );
         composer_ui.set_clip_rect(composer_rect.intersect(ui.clip_rect()));
-        composer_ui.separator();
-        composer_ui.horizontal(|ui| {
-            let response = ui.add_sized(
-                [(ui.available_width() - 75.0).max(80.0), 64.0],
-                egui::TextEdit::multiline(&mut self.user_input)
-                    .hint_text("Continue the thread...")
-                    .desired_rows(3),
-            );
-            if response.changed() {
-                self.token_monitor.on_human_interaction();
-            }
-            let shortcut = response.has_focus()
-                && ui.input(|input| {
-                    input.key_pressed(egui::Key::Enter)
-                        && !input.modifiers.shift
-                        && !input.modifiers.ctrl
-                        && !input.modifiers.command
-                        && !input.modifiers.alt
+        let colors = theme::palette(&composer_ui);
+        egui::Frame::none()
+            .fill(colors.panel)
+            .rounding(Rounding::same(12.0))
+            .stroke(Stroke::new(1.0_f32, colors.border))
+            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+            .show(&mut composer_ui, |ui| {
+                ui.horizontal(|ui| {
+                    let response = ui.add_sized(
+                        [(ui.available_width() - 150.0).max(90.0), 66.0],
+                        egui::TextEdit::multiline(&mut self.user_input)
+                            .hint_text("Message your buddy… (Enter to send, Shift+Enter for newline)")
+                            .desired_rows(3),
+                    );
+                    if response.changed() {
+                        self.token_monitor.on_human_interaction();
+                    }
+                    let shortcut = response.has_focus()
+                        && ui.input(|input| {
+                            input.key_pressed(egui::Key::Enter)
+                                && !input.modifiers.shift
+                                && !input.modifiers.ctrl
+                                && !input.modifiers.command
+                                && !input.modifiers.alt
+                        });
+
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        let send_btn = egui::Button::new(
+                            RichText::new("Send").strong().color(colors.accent),
+                        )
+                        .fill(colors.soft)
+                        .stroke(Stroke::new(1.0_f32, colors.accent));
+                        let clicked = ui
+                            .add_sized([134.0, 30.0], send_btn)
+                            .on_hover_text("Enter to send; Shift+Enter for a new line.")
+                            .clicked();
+
+                        if (shortcut || clicked) && !self.user_input.trim().is_empty() {
+                            let message = self.user_input.trim().to_string();
+                            self.streaming_chat_preview = None;
+                            self.send_chat_message(&message);
+                            self.user_input.clear();
+                        }
+
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let voice_state = self.voice_input.state();
+                            let (mic_text, mic_color) = match voice_state {
+                                VoiceState::Idle => ("Mic".to_string(), colors.text),
+                                VoiceState::Recording => (
+                                    format!("● {:.1}s", self.voice_input.recording_secs()),
+                                    colors.error,
+                                ),
+                                VoiceState::Transcribing => ("STT…".to_string(), colors.warning),
+                            };
+                            let mic_btn = egui::Button::new(
+                                RichText::new(mic_text).monospace().small().color(mic_color),
+                            )
+                            .min_size(egui::vec2(68.0, 26.0));
+                            if ui
+                                .add_enabled(voice_state != VoiceState::Transcribing, mic_btn)
+                                .on_hover_text(
+                                    "Click to record with local mic (pw-record/arecord -> local CPU Whisper)",
+                                )
+                                .clicked()
+                            {
+                                self.voice_input.toggle();
+                            }
+
+                            let mut auto = self.voice_input.auto_send();
+                            if ui
+                                .checkbox(&mut auto, RichText::new("Auto").small())
+                                .on_hover_text("Automatically send voice transcripts to chat")
+                                .changed()
+                            {
+                                self.voice_input.set_auto_send(auto);
+                            }
+                        });
+                    });
                 });
-            let clicked = ui
-                .button("Send")
-                .on_hover_text("Enter to send; Shift+Enter for a new line.")
-                .clicked();
-            if (shortcut || clicked) && !self.user_input.trim().is_empty() {
-                let message = self.user_input.trim().to_string();
-                self.streaming_chat_preview = None;
-                self.send_chat_message(&message);
-                self.user_input.clear();
-            }
-        });
+                if let Some(err) = self.voice_input.last_error() {
+                    ui.label(RichText::new(err).small().color(colors.error));
+                }
+            });
         ui.allocate_rect(region, egui::Sense::hover());
     }
 }

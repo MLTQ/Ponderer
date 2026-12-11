@@ -7,9 +7,20 @@ It isn't supposed to be a tool. Its supposed to be your little buddy.
 
 ## Native workbench
 
-The Rust/egui desktop has Conversation, Mind / journal, Identity, and Settings
-workspaces. The surprisal/novelty instrument stays alongside them; approvals
-stay in the main chrome, and the event tape can be resized or collapsed.
+The Rust/egui desktop has **Conversation**, **Mind & Episodic Memory**, **Identity**,
+and **Settings** workspaces. All runtime backend API calls run asynchronously off the
+UI thread so the chat view, live Avatar-Orb stream, and 3D novelty scope stay responsive.
+
+- **OptMem Episodic Memory:** Native SQLite-backed append-only note log + binary
+  summary tree (`optmem_note`, `optmem_zoom`, `optmem_recall`, `optmem_forget`) with
+  automatic dream-time `nap` consolidation, KV-cache-friendly 3-zone prompt budgeting,
+  and an interactive Tree & Self-Model Inspector in the **Mind** workspace.
+- **Voice & Living Avatar:** Pair **Avatar-Orb** (real-time `SD-Turbo` + local ReverbTTS
+  + one-click transparent always-on-top **Pop out** corner pet) with the composer's
+  non-blocking **Mic** button (`pw-record`/`arecord` → local CPU `whisper`).
+- **Remote Thin-Client Mode:** Point `PONDERER_BACKEND_URL`, `PONDERER_BACKEND_TOKEN`,
+  and `PONDERER_AVATAR_URL` at your Linux host over LAN/Tailscale to run the desktop UI
+  remotely on a laptop with zero local GPU load.
 
 Choose **Settings → Appearance → Base color** to derive the panels, controls,
 chat, and sphere colors. Changes preview immediately; **Save & apply** persists

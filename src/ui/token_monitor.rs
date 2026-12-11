@@ -5,6 +5,7 @@ use super::theme::{self, Palette};
 use crate::api::TokenMetricSample;
 
 const TRACE_LIMIT: usize = 320;
+const MAX_RETAINED_PATHS: usize = 24;
 const SPHERE_SEGMENTS: usize = 56;
 const SPHERE_LATITUDE_BANDS: usize = 6;
 const SPHERE_LONGITUDE_BANDS: usize = 7;
@@ -126,6 +127,10 @@ impl TokenMonitorState {
         }
         self.paths
             .push(TracePath::new(generation_id, source, conversation_id));
+        if self.paths.len() > MAX_RETAINED_PATHS {
+            let drop_count = self.paths.len() - MAX_RETAINED_PATHS;
+            self.paths.drain(..drop_count);
+        }
     }
 
     pub fn ingest_generation(

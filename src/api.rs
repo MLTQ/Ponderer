@@ -219,6 +219,14 @@ pub enum FrontendEvent {
     },
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SelfModelResponse {
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub derived_context: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct ApiEventEnvelope {
     event_type: String,
@@ -415,7 +423,7 @@ impl ApiClient {
     pub async fn delete_conversation(&self, conversation_id: &str) -> Result<()> {
         self.request(
             reqwest::Method::DELETE,
-            &format!("/v1/conversations/{}", conversation_id),
+            &format!("/v1/conversations/{}", encode_path_segment(conversation_id)),
         )
         .send()
         .await?
@@ -435,7 +443,7 @@ impl ApiClient {
         }
         self.request(
             reqwest::Method::PATCH,
-            &format!("/v1/conversations/{}", conversation_id),
+            &format!("/v1/conversations/{}", encode_path_segment(conversation_id)),
         )
         .json(&UpdateConversationRequest { title })
         .send()
@@ -651,6 +659,123 @@ impl ApiClient {
             .await
             .context("Failed to decode stop response")?;
         Ok(response.stopped)
+    }
+
+    pub async fn get_optmem_snapshot(
+        &self,
+    ) -> Result<ponderer_backend::database::OptMemSnapshot> {
+        self.request(reqwest::Method::GET, "/v1/memory/optmem")
+            .send()
+            .await?
+            .error_for_status()
+            .context("GET /v1/memory/optmem failed")?
+            .json::<ponderer_backend::database::OptMemSnapshot>()
+            .await
+            .context("Failed to decode OptMem snapshot")
+    }
+
+    pub async fn create_optmem_note(
+        &self,
+        content: &str,
+        source: &str,
+    ) -> Result<ponderer_backend::database::OptMemNote> {
+        self.request(reqwest::Method::POST, "/v1/memory/optmem/note")
+            .json(&serde_json::json!({ "content": content, "source": source }))
+            .send()
+            .await?
+            .error_for_status()
+            .context("POST /v1/memory/optmem/note failed")?
+            .json::<ponderer_backend::database::OptMemNote>()
+            .await
+            .context("Failed to decode created OptMem note")
+    }
+
+    pub async fn trigger_optmem_nap(
+        &self,
+        max_merges: usize,
+    ) -> Result<ponderer_backend::agent::optmem_cycle::OptMemNapReport> {
+        self.request(reqwest::Method::POST, "/v1/memory/optmem/nap")
+            .json(&serde_json::json!({ "max_merges": max_merges, "allow_fallback": true }))
+            .send()
+            .await?
+            .error_for_status()
+            .context("POST /v1/memory/optmem/nap failed")?
+            .json::<ponderer_backend::agent::optmem_cycle::OptMemNapReport>()
+            .await
+            .context("Failed to decode OptMem nap report")
+    }
+
+    pub async fn zoom_optmem_span(
+        &self,
+        lo: i64,
+        hi: i64,
+    ) -> Result<ponderer_backend::database::OptMemZoomResult> {
+        self.request(reqwest::Method::GET, "/v1/memory/optmem/zoom")
+            .query(&[("lo", lo), ("hi", hi)])
+            .send()
+            .await?
+            .error_for_status()
+            .context("GET /v1/memory/optmem/zoom failed")?
+            .json::<ponderer_backend::database::OptMemZoomResult>()
+            .await
+            .context("Failed to decode OptMem zoom")
+    }
+
+    pub async fn recall_optmem_notes(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<ponderer_backend::database::OptMemNote>> {
+        self.request(reqwest::Method::GET, "/v1/memory/optmem/recall")
+            .query(&[("q", query), ("limit", &limit.to_string())])
+            .send()
+            .await?
+            .error_for_status()
+            .context("GET /v1/memory/optmem/recall failed")?
+            .json::<Vec<ponderer_backend::database::OptMemNote>>()
+            .await
+            .context("Failed to decode OptMem recall results")
+    }
+
+    pub async fn forget_optmem_span(&self, lo: i64, hi: i64) -> Result<usize> {
+        #[derive(Deserialize)]
+        struct ForgetResp {
+            removed_nodes: usize,
+        }
+        let resp = self
+            .request(reqwest::Method::POST, "/v1/memory/optmem/forget")
+            .json(&serde_json::json!({ "lo": lo, "hi": hi }))
+            .send()
+            .await?
+            .error_for_status()
+            .context("POST /v1/memory/optmem/forget failed")?
+            .json::<ForgetResp>()
+            .await
+            .context("Failed to decode OptMem forget response")?;
+        Ok(resp.removed_nodes)
+    }
+
+    pub async fn get_self_model(&self) -> Result<SelfModelResponse> {
+        self.request(reqwest::Method::GET, "/v1/memory/self-model")
+            .send()
+            .await?
+            .error_for_status()
+            .context("GET /v1/memory/self-model failed")?
+            .json::<SelfModelResponse>()
+            .await
+            .context("Failed to decode self-model")
+    }
+
+    pub async fn update_self_model(&self, content: &str) -> Result<SelfModelResponse> {
+        self.request(reqwest::Method::PUT, "/v1/memory/self-model")
+            .json(&serde_json::json!({ "content": content }))
+            .send()
+            .await?
+            .error_for_status()
+            .context("PUT /v1/memory/self-model failed")?
+            .json::<SelfModelResponse>()
+            .await
+            .context("Failed to decode updated self-model")
     }
 
     pub async fn stream_events_forever(self, tx: Sender<FrontendEvent>) {

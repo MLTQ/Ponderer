@@ -595,68 +595,72 @@ fn render_chat_message_bubble(
     media_cache: &mut ChatMediaCache,
 ) -> bool {
     let mut prompt_clicked = false;
-    ui.group(|ui| {
-        let inner_width = (max_bubble_width - 14.0).max(100.0);
-        ui.set_min_width(inner_width);
-        ui.set_width(inner_width);
-        ui.set_max_width(inner_width);
-        let wrap_token_len = max_token_len_for_width(inner_width);
+    let colors = super::theme::palette(ui);
+    let (role_label, role_color, bg_color, border_color) = if is_operator {
+        ("You", colors.muted, colors.panel, colors.border)
+    } else {
+        ("Buddy", colors.accent, colors.soft, colors.border)
+    };
 
-        let (role_label, role_color, bg_color) = if is_operator {
-            (
-                "You",
-                super::theme::palette(ui).muted,
-                super::theme::palette(ui).panel,
-            )
-        } else {
-            (
-                "Agent",
-                super::theme::palette(ui).accent,
-                super::theme::palette(ui).soft,
-            )
-        };
+    egui::Frame::none()
+        .fill(bg_color)
+        .rounding(egui::Rounding::same(12.0))
+        .stroke(egui::Stroke::new(1.0_f32, border_color))
+        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+        .show(ui, |ui| {
+            let inner_width = (max_bubble_width - 28.0).max(100.0);
+            ui.set_min_width(inner_width);
+            ui.set_width(inner_width);
+            ui.set_max_width(inner_width);
+            let wrap_token_len = max_token_len_for_width(inner_width);
 
-        ui.visuals_mut().widgets.noninteractive.bg_fill = bg_color;
-
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(role_label).color(role_color).strong());
-            ui.label(RichText::new(time_str).weak().small());
-            if !is_operator && msg.turn_id.is_some() {
-                ui.add_space(6.0);
-                if ui.small_button("View Prompt").clicked() {
-                    prompt_clicked = true;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(role_label)
+                        .color(role_color)
+                        .strong()
+                        .size(12.5),
+                );
+                ui.label(RichText::new(time_str).color(colors.muted).small());
+                if !is_operator && msg.turn_id.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("View Prompt").clicked() {
+                            prompt_clicked = true;
+                        }
+                    });
                 }
+            });
+
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(force_wrap_long_tokens(
+                    payload.display_content.as_str(),
+                    wrap_token_len,
+                ))
+                .wrap(),
+            );
+
+            if !payload.media_details.is_empty() {
+                ui.add_space(6.0);
+                render_media_panel(
+                    ui,
+                    &payload.media_details,
+                    (inner_width - 12.0).max(80.0),
+                    media_cache,
+                );
+            }
+
+            // Show processing status for operator messages
+            if is_operator && !msg.processed {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Waiting for buddy…")
+                        .color(colors.muted)
+                        .small()
+                        .italics(),
+                );
             }
         });
-
-        ui.add(
-            egui::Label::new(force_wrap_long_tokens(
-                payload.display_content.as_str(),
-                wrap_token_len,
-            ))
-            .wrap(),
-        );
-
-        if !payload.media_details.is_empty() {
-            ui.add_space(6.0);
-            render_media_panel(
-                ui,
-                &payload.media_details,
-                (inner_width - 12.0).max(80.0),
-                media_cache,
-            );
-        }
-
-        // Show processing status for operator messages
-        if is_operator && !msg.processed {
-            ui.label(
-                RichText::new("⏳ Waiting for agent...")
-                    .weak()
-                    .small()
-                    .italics(),
-            );
-        }
-    });
     prompt_clicked
 }
 

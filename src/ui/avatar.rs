@@ -151,6 +151,7 @@ impl Avatar {
     }
 
     /// Reset animation to first frame
+    #[allow(dead_code)]
     pub fn reset(&mut self) {
         self.current_frame = 0;
         self.last_frame_time = Instant::now();
